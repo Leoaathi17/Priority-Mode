@@ -21,7 +21,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-     - name: Extract project
+      - name: Extract project
         run: |
           echo "Searching for uploaded ZIP..."
           ZIP_FILE=$(find . -maxdepth 2 -type f -iname "*.zip" | head -n 1)
