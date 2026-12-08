@@ -21,9 +21,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Extract project
+     - name: Extract project
         run: |
-          unzip -o PriorityMode_V4.0_Cloud_Build_Ready.zip -d .
+          echo "Searching for uploaded ZIP..."
+          ZIP_FILE=$(find . -maxdepth 2 -type f -iname "*.zip" | head -n 1)
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: No ZIP file found"
+            exit 1
+          fi
+          echo "Found: $ZIP_FILE"
+          unzip -o "$ZIP_FILE" -d .
+          ls -la
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
