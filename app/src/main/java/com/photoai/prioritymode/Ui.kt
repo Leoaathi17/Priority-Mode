@@ -48,10 +48,10 @@ object Look {
     fun night(c: Context) =
         (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
-    /** Deep navy surfaces by default; pure OLED black when power-saving look is on. */
-    fun p(c: Context): Palette = when {
-        Store.bool(c, "saver", false) ->
-            Palette(
+    /** Syncs legacy screens (Tamil Calendar, Bedtime, Floating) with the active V10 ThemeStore preset. */
+    fun p(c: Context): Palette {
+        if (Store.bool(c, "saver", false)) {
+            return Palette(
                 bg = h("#000000"),
                 card = h("#0E0E0E"),
                 text = h("#E6E6E6"),
@@ -61,7 +61,23 @@ object Look {
                 border = h("#222222"),
                 surface2 = h("#181818")
             )
-        else ->
+        }
+        return try {
+            val cfg = com.photoai.prioritymode.v9.ThemeStore.effectiveConfig(
+                c, com.photoai.prioritymode.v9.ThemeStore.load(c)
+            )
+            val pr = cfg.preset
+            Palette(
+                bg = pr.bg.toInt(),
+                card = pr.surface.toInt(),
+                text = pr.text.toInt(),
+                sub = pr.muted.toInt(),
+                accent = cfg.accentArgb.toInt(),
+                warn = h("#E85D54"),
+                border = pr.border.toInt(),
+                surface2 = pr.surfaceSoft.toInt()
+            )
+        } catch (_: Exception) {
             Palette(
                 bg = h("#0E1523"),
                 card = h("#182438"),
@@ -72,6 +88,7 @@ object Look {
                 border = h("#283A56"),
                 surface2 = h("#203049")
             )
+        }
     }
 
     fun onAccent(c: Context): Int = p(c).onAccent

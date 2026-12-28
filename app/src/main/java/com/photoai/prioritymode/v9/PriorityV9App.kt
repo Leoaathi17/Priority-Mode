@@ -21,14 +21,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.GridView
@@ -43,6 +42,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -52,21 +54,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.photoai.prioritymode.PriorityLogic
+import com.photoai.prioritymode.Store
+import com.photoai.prioritymode.Task
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 enum class V9Route {
-    HOME, PLAN, APPS, FOCUS, MORE, MONEY, SETTINGS, STUDIO, ONBOARDING
+    HOME, PLAN, APPS, MONEY, FOCUS, MORE, SETTINGS, STUDIO, ONBOARDING
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,6 +83,9 @@ fun PriorityV9App(
     snap: V9Snapshot,
     appearance: AppearanceConfig,
     startInOnboarding: Boolean,
+    isLocked: Boolean,
+    pendingShortcutAction: String?,
+    onClearShortcutAction: () -> Unit,
     actions: V9Actions,
     onAppearanceChange: (AppearanceConfig) -> Unit,
     onFinishOnboarding: () -> Unit,
@@ -82,11 +93,56 @@ fun PriorityV9App(
     hasUsageAccess: () -> Boolean
 ) {
     var route by remember { mutableStateOf(if (startInOnboarding) V9Route.ONBOARDING else V9Route.HOME) }
+    var planSubTab by remember { mutableStateOf(0) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var showQuickAddSheet by remember { mutableStateOf(false) }
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var editingExpense by remember { mutableStateOf<ExpenseItem?>(null) }
+    var showExpenseSheet by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<Task?>(null) }
+    var taskPrefillDay by remember { mutableStateOf(Store.today()) }
+    var taskPrefillStartMin by remember { mutableStateOf<Int?>(null) }
+    var taskPrefillDurMin by remember { mutableStateOf<Int?>(null) }
+    var showTaskSheet by remember { mutableStateOf(false) }
+    var showBudgetsSheet by remember { mutableStateOf(false) }
+    var showBillsSheet by remember { mutableStateOf(false) }
+    var showHabitsSheet by remember { mutableStateOf(false) }
+    var showNotesSheet by remember { mutableStateOf(false) }
+    var showShoppingSheet by remember { mutableStateOf(false) }
+    var showDrawerPicker by remember { mutableStateOf(false) }
+    var showDockPicker by remember { mutableStateOf(false) }
+    var showInsightsSheet by remember { mutableStateOf(false) }
 
-    // Single lightweight coroutine ticker: ticks every 1s while Focus is active, otherwise every 15s for the Big Clock.
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+
+    fun buzz() {
+        if (appearance.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    // Handle Android launcher app shortcuts & notification deep links
+    LaunchedEffect(pendingShortcutAction) {
+        when (pendingShortcutAction) {
+            "new_task" -> {
+                editingTask = null; taskPrefillDay = Store.today(); taskPrefillStartMin = null; taskPrefillDurMin = null
+                showTaskSheet = true; onClearShortcutAction()
+            }
+            "new_expense" -> {
+                editingExpense = null; showExpenseSheet = true; route = V9Route.MONEY; onClearShortcutAction()
+            }
+            "focus" -> {
+                route = V9Route.FOCUS; onClearShortcutAction()
+            }
+            "studio" -> {
+                route = V9Route.STUDIO; onClearShortcutAction()
+            }
+            "calendar" -> {
+                planSubTab = 1; route = V9Route.PLAN; onClearShortcutAction()
+            }
+        }
+    }
+
     LaunchedEffect(snap.focusActive) {
         while (true) {
             nowMillis = System.currentTimeMillis()
@@ -101,7 +157,7 @@ fun PriorityV9App(
 
     BackHandler(enabled = route != V9Route.HOME && route != V9Route.ONBOARDING) {
         route = when (route) {
-            V9Route.MONEY, V9Route.SETTINGS -> V9Route.MORE
+            V9Route.SETTINGS -> V9Route.MORE
             V9Route.STUDIO -> V9Route.HOME
             else -> V9Route.HOME
         }
@@ -109,6 +165,17 @@ fun PriorityV9App(
 
     PriorityV9Theme(config = appearance) {
         val c = LocalPmColors.current
+
+        if (isLocked) {
+            Box(
+                modifier = Modifier.fillMaxSize().background(c.bg).statusBarsPadding().navigationBarsPadding(),
+                contentAlignment = Alignment.Center
+            ) {
+                ThemedLockOverlay(onUnlockClick = actions.onTriggerPinUnlock)
+            }
+            return@PriorityV9Theme
+        }
+
         if (route == V9Route.ONBOARDING) {
             OnboardingWizard(
                 appearance = appearance,
@@ -120,22 +187,13 @@ fun PriorityV9App(
                 onRequestHomeRole = actions.onRequestHomeRole,
                 isHomeRoleHeld = isHomeRoleHeld,
                 hasUsageAccess = hasUsageAccess,
-                onFinish = {
-                    onFinishOnboarding()
-                    route = V9Route.HOME
-                }
+                onFinish = { onFinishOnboarding(); route = V9Route.HOME }
             )
             return@PriorityV9Theme
         }
 
         if (route == V9Route.STUDIO) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(c.bg)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-            ) {
+            Box(Modifier.fillMaxSize().background(c.bg).statusBarsPadding().navigationBarsPadding()) {
                 AppearanceStudioScreen(
                     config = appearance,
                     onUpdate = onAppearanceChange,
@@ -145,110 +203,152 @@ fun PriorityV9App(
             return@PriorityV9Theme
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(c.bg)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
-            Box(modifier = Modifier.weight(1f)) {
-                AnimatedContent(
-                    targetState = route,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
-                    label = "routeTransition"
-                ) { target ->
-                    when (target) {
-                        V9Route.HOME -> HomeScreen(
-                            snap = snap,
-                            actions = actions,
-                            nowMillis = nowMillis,
-                            onOpenSearch = { showSearchSheet = true },
-                            onOpenQuickAdd = { showQuickAddSheet = true },
-                            onOpenStudio = { route = V9Route.STUDIO },
-                            onOpenPlan = { route = V9Route.PLAN },
-                            onOpenFocusTab = { route = V9Route.FOCUS },
-                            onOpenMoney = { route = V9Route.MONEY }
-                        )
-                        V9Route.PLAN -> PlanScreen(snap, actions)
-                        V9Route.APPS -> AppsScreen(snap, actions)
-                        V9Route.FOCUS -> FocusScreen(snap, actions)
-                        V9Route.MORE -> MoreScreen(
-                            snap = snap,
-                            actions = actions,
-                            onOpenMoney = { route = V9Route.MONEY },
-                            onOpenStudio = { route = V9Route.STUDIO },
-                            onOpenOnboarding = { route = V9Route.ONBOARDING },
-                            onOpenSettings = { route = V9Route.SETTINGS }
-                        )
-                        V9Route.MONEY -> MoneyScreen(snap, actions, onBack = { route = V9Route.MORE })
-                        V9Route.SETTINGS -> SettingsScreen(
-                            snap = snap,
-                            actions = actions,
-                            onOpenStudio = { route = V9Route.STUDIO },
-                            onOpenOnboarding = { route = V9Route.ONBOARDING },
-                            onBack = { route = V9Route.MORE }
-                        )
-                        else -> Unit
+        Box(modifier = Modifier.fillMaxSize().background(c.bg).statusBarsPadding().navigationBarsPadding()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(1f)) {
+                    AnimatedContent(
+                        targetState = route,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "routeTransition"
+                    ) { target ->
+                        when (target) {
+                            V9Route.HOME -> HomeScreen(
+                                snap = snap,
+                                actions = actions,
+                                nowMillis = nowMillis,
+                                onOpenSearch = { showSearchSheet = true },
+                                onOpenQuickAdd = { showQuickAddSheet = true },
+                                onOpenStudio = { route = V9Route.STUDIO },
+                                onOpenPlan = { planSubTab = 0; route = V9Route.PLAN },
+                                onOpenApps = { route = V9Route.APPS },
+                                onOpenFocusTab = { route = V9Route.FOCUS },
+                                onOpenMoney = { route = V9Route.MONEY },
+                                onQuickLogExpense = { editingExpense = null; showExpenseSheet = true },
+                                onChooseDockApps = { showDockPicker = true },
+                                onToggleHideBalances = { onAppearanceChange(appearance.copy(hideBalances = !appearance.hideBalances)) },
+                                onEditTask = { t -> editingTask = t; taskPrefillDay = t.planDay.ifBlank { Store.today() }; taskPrefillStartMin = null; taskPrefillDurMin = null; showTaskSheet = true },
+                                onHaptic = ::buzz
+                            )
+                            V9Route.PLAN -> PlanScreen(
+                                snap = snap,
+                                actions = actions,
+                                initialSubTab = planSubTab,
+                                onSubTabChange = { planSubTab = it },
+                                onAddTaskAt = { dayIso, startMin, durMin ->
+                                    editingTask = null; taskPrefillDay = dayIso; taskPrefillStartMin = startMin; taskPrefillDurMin = durMin; showTaskSheet = true
+                                },
+                                onEditTask = { t ->
+                                    editingTask = t; taskPrefillDay = t.planDay.ifBlank { Store.today() }; taskPrefillStartMin = null; taskPrefillDurMin = null; showTaskSheet = true
+                                },
+                                onDeleteTaskWithUndo = { t ->
+                                    actions.onDeleteTask(t)
+                                    scope.launch {
+                                        val res = snackbarHostState.showSnackbar("Deleted \"${t.title}\"", actionLabel = "Undo")
+                                        if (res == SnackbarResult.ActionPerformed) actions.onRestoreTask(t)
+                                    }
+                                }
+                            )
+                            V9Route.APPS -> AppsScreen(
+                                snap = snap,
+                                actions = actions,
+                                onChooseApps = { showDrawerPicker = true }
+                            )
+                            V9Route.MONEY -> MoneyTabScreen(
+                                snap = snap,
+                                actions = actions,
+                                onToggleHideBalances = { onAppearanceChange(appearance.copy(hideBalances = !appearance.hideBalances)) },
+                                onAddExpense = { editingExpense = null; showExpenseSheet = true },
+                                onEditExpense = { item -> editingExpense = item; showExpenseSheet = true },
+                                onOpenBudgets = { showBudgetsSheet = true },
+                                onOpenRecurring = { showBillsSheet = true }
+                            )
+                            V9Route.FOCUS -> FocusScreen(snap, actions)
+                            V9Route.MORE -> MoreScreen(
+                                snap = snap,
+                                actions = actions,
+                                onOpenMoney = { route = V9Route.MONEY },
+                                onOpenStudio = { route = V9Route.STUDIO },
+                                onOpenOnboarding = { route = V9Route.ONBOARDING },
+                                onOpenSettings = { route = V9Route.SETTINGS },
+                                onOpenHabits = { showHabitsSheet = true },
+                                onOpenNotes = { showNotesSheet = true },
+                                onOpenShopping = { showShoppingSheet = true },
+                                onOpenInsights = { showInsightsSheet = true }
+                            )
+                            V9Route.SETTINGS -> SettingsScreen(
+                                snap = snap,
+                                actions = actions,
+                                onOpenStudio = { route = V9Route.STUDIO },
+                                onOpenOnboarding = { route = V9Route.ONBOARDING },
+                                onBack = { route = V9Route.MORE }
+                            )
+                            else -> Unit
+                        }
                     }
                 }
-            }
 
-            // Sleek 5-tab minimalist bottom navigation bar
-            val activeNav = when (route) {
-                V9Route.HOME -> V9Route.HOME
-                V9Route.PLAN -> V9Route.PLAN
-                V9Route.APPS -> V9Route.APPS
-                V9Route.FOCUS -> V9Route.FOCUS
-                else -> V9Route.MORE
-            }
-            Surface(
-                color = c.surface,
-                border = BorderStroke(1.dp, c.border.copy(alpha = 0.7f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceAround,
-                    verticalAlignment = Alignment.CenterVertically
+                // V10 6-tab bottom navigation bar: Home | Plan | Apps | Money | Focus | More
+                val activeNav = when (route) {
+                    V9Route.HOME -> V9Route.HOME
+                    V9Route.PLAN -> V9Route.PLAN
+                    V9Route.APPS -> V9Route.APPS
+                    V9Route.MONEY -> V9Route.MONEY
+                    V9Route.FOCUS -> V9Route.FOCUS
+                    else -> V9Route.MORE
+                }
+                Surface(
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.border.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    val items: List<Triple<V9Route, String, ImageVector>> = listOf(
-                        Triple(V9Route.HOME, "Home", Icons.Rounded.Home),
-                        Triple(V9Route.PLAN, "Plan", Icons.Rounded.CalendarMonth),
-                        Triple(V9Route.APPS, "Apps", Icons.Rounded.GridView),
-                        Triple(V9Route.FOCUS, "Focus", Icons.Rounded.Timer),
-                        Triple(V9Route.MORE, "More", Icons.Rounded.MoreHoriz)
-                    )
-                    items.forEach { (r, label, icon) ->
-                        val selected = r == activeNav
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (selected) c.surfaceSoft else Color.Transparent)
-                                .clickable { route = r }
-                                .padding(vertical = 7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label,
-                                tint = if (selected) c.accent else c.muted,
-                                modifier = Modifier.size(21.dp)
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                label,
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) c.accent else c.muted
-                            )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceAround,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val items: List<Triple<V9Route, String, ImageVector>> = listOf(
+                            Triple(V9Route.HOME, "Home", Icons.Rounded.Home),
+                            Triple(V9Route.PLAN, "Plan", Icons.Rounded.CalendarMonth),
+                            Triple(V9Route.APPS, "Apps", Icons.Rounded.GridView),
+                            Triple(V9Route.MONEY, "Money", Icons.Rounded.AccountBalanceWallet),
+                            Triple(V9Route.FOCUS, "Focus", Icons.Rounded.Timer),
+                            Triple(V9Route.MORE, "More", Icons.Rounded.MoreHoriz)
+                        )
+                        items.forEach { (r, label, icon) ->
+                            val selected = r == activeNav
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) c.surfaceSoft else Color.Transparent)
+                                    .clickable { buzz(); route = r }
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = if (selected) c.accent else c.muted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    label,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) c.accent else c.muted,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
             }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp)
+            )
         }
 
         // Global Search Modal Sheet
@@ -257,76 +357,58 @@ fun PriorityV9App(
             val entries = remember(snap.tasks, snap.expenses, snap.apps, snap.appsLoaded) {
                 buildList {
                     snap.tasks.forEach { add(PriorityLogic.SearchEntry("task:${it.id}", "Task", it.title, it.category)) }
-                    snap.expenses.forEach { add(PriorityLogic.SearchEntry("exp:${it.index}", "Expense", it.title, "₹${it.amount} · ${it.category}")) }
+                    snap.expenses.forEach { add(PriorityLogic.SearchEntry("exp:${it.index}", "Expense", it.title, "${appearance.safeCurrency}${it.amount} · ${it.category}")) }
                     if (snap.appsLoaded) {
                         snap.apps.filter { it.pkg !in snap.hiddenAppPkgs }.forEach {
                             add(PriorityLogic.SearchEntry("app:${it.pkg}", "App", it.label, it.pkg))
                         }
                     }
-                    add(PriorityLogic.SearchEntry("nav:studio", "Shortcut", "Appearance Studio", "Themes, dials & accents"))
+                    add(PriorityLogic.SearchEntry("nav:studio", "Shortcut", "Appearance Studio", "Themes, fonts & dials"))
                     add(PriorityLogic.SearchEntry("nav:money", "Shortcut", "Money & Budgets", "Expenses & recurring bills"))
-                    add(PriorityLogic.SearchEntry("nav:focus", "Shortcut", "Focus Timer", "Deep work & modes"))
-                    add(PriorityLogic.SearchEntry("nav:settings", "Shortcut", "Settings", "Security, backup & permissions"))
-                    add(PriorityLogic.SearchEntry("nav:wizard", "Shortcut", "Permissions Setup Wizard", "Review app permissions"))
+                    add(PriorityLogic.SearchEntry("nav:timeline", "Shortcut", "Day Timeline", "Structured vertical calendar"))
+                    add(PriorityLogic.SearchEntry("nav:insights", "Shortcut", "Insights & Assistant", "Capacity & smart suggestions"))
+                    add(PriorityLogic.SearchEntry("nav:wizard", "Shortcut", "Permissions Wizard", "Review app permissions"))
                 }
             }
             val hits = remember(q, entries) {
                 if (q.isBlank()) entries.filter { it.kind == "Shortcut" }
                 else PriorityLogic.rankSearchResults(q, entries, 18)
             }
-            ModalBottomSheet(
-                onDismissRequest = { showSearchSheet = false },
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = c.surface,
-                contentColor = c.text
-            ) {
+            ModalBottomSheet(onDismissRequest = { showSearchSheet = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.surface, contentColor = c.text) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 26.dp)) {
                     Text("Global Search", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = c.text)
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = q,
-                        onValueChange = { q = it },
+                        value = q, onValueChange = { q = it },
                         placeholder = { Text("Search tasks, expenses, apps, themes…", fontSize = 13.sp, color = c.muted) },
                         leadingIcon = { Icon(Icons.Rounded.Search, null, tint = c.muted) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = c.accent,
-                            unfocusedBorderColor = c.border,
-                            focusedTextColor = c.text,
-                            unfocusedTextColor = c.text
-                        )
+                        singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.border, focusedTextColor = c.text, unfocusedTextColor = c.text)
                     )
                     Spacer(Modifier.height(12.dp))
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().height(280.dp)
-                    ) {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(280.dp)) {
                         items(hits) { hit ->
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = c.surfaceSoft,
-                                border = BorderStroke(1.dp, c.border),
+                                shape = RoundedCornerShape(14.dp), color = c.surfaceSoft, border = BorderStroke(1.dp, c.border),
                                 onClick = {
                                     showSearchSheet = false
                                     when {
                                         hit.id == "nav:studio" -> route = V9Route.STUDIO
                                         hit.id == "nav:money" -> route = V9Route.MONEY
-                                        hit.id == "nav:focus" -> route = V9Route.FOCUS
-                                        hit.id == "nav:settings" -> route = V9Route.SETTINGS
+                                        hit.id == "nav:timeline" -> { planSubTab = 1; route = V9Route.PLAN }
+                                        hit.id == "nav:insights" -> showInsightsSheet = true
                                         hit.id == "nav:wizard" -> route = V9Route.ONBOARDING
-                                        hit.id.startsWith("task:") -> snap.tasks.firstOrNull { "task:${it.id}" == hit.id }?.let { actions.onOpenTaskEditor(it) }
-                                        hit.id.startsWith("exp:") -> hit.id.removePrefix("exp:").toIntOrNull()?.let { actions.onEditExpense(it) }
+                                        hit.id.startsWith("task:") -> snap.tasks.firstOrNull { "task:${it.id}" == hit.id }?.let {
+                                            editingTask = it; taskPrefillDay = it.planDay.ifBlank { Store.today() }; taskPrefillStartMin = null; taskPrefillDurMin = null; showTaskSheet = true
+                                        }
+                                        hit.id.startsWith("exp:") -> hit.id.removePrefix("exp:").toIntOrNull()?.let { idx ->
+                                            snap.expenses.firstOrNull { it.index == idx }?.let { editingExpense = it; showExpenseSheet = true }
+                                        }
                                         hit.id.startsWith("app:") -> snap.apps.firstOrNull { "app:${it.pkg}" == hit.id }?.let { actions.onLaunchApp(it) }
                                     }
                                 }
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                     Column(Modifier.weight(1f)) {
                                         Text(hit.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.text)
                                         if (hit.subtitle.isNotBlank()) Text(hit.subtitle, fontSize = 11.sp, color = c.muted)
@@ -343,86 +425,50 @@ fun PriorityV9App(
         // Quick Capture Modal Sheet
         if (showQuickAddSheet) {
             var rawTask by remember { mutableStateOf("") }
-            ModalBottomSheet(
-                onDismissRequest = { showQuickAddSheet = false },
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = c.surface,
-                contentColor = c.text
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 26.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+            ModalBottomSheet(onDismissRequest = { showQuickAddSheet = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.surface, contentColor = c.text) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Quick Capture", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = c.text)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = rawTask,
-                            onValueChange = { rawTask = it },
+                            value = rawTask, onValueChange = { rawTask = it },
                             placeholder = { Text("Pay bill tomorrow 5pm !high 15m", fontSize = 13.sp, color = c.muted) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = c.accent,
-                                unfocusedBorderColor = c.border,
-                                focusedTextColor = c.text,
-                                unfocusedTextColor = c.text
-                            ),
+                            singleLine = true, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.border, focusedTextColor = c.text, unfocusedTextColor = c.text),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = {
-                                if (rawTask.isNotBlank()) {
-                                    actions.onQuickAddTask(rawTask)
-                                    showQuickAddSheet = false
-                                }
-                            })
+                            keyboardActions = KeyboardActions(onDone = { if (rawTask.isNotBlank()) { actions.onQuickAddTask(rawTask); showQuickAddSheet = false } })
                         )
-                        Button(
-                            onClick = {
-                                if (rawTask.isNotBlank()) {
-                                    actions.onQuickAddTask(rawTask)
-                                    showQuickAddSheet = false
-                                }
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
-                        ) {
+                        Button(onClick = { if (rawTask.isNotBlank()) { actions.onQuickAddTask(rawTask); showQuickAddSheet = false } }, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
                             Icon(Icons.Rounded.Add, "Add")
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PmCard(Modifier.weight(1f), softTint = true, padding = PaddingValues(14.dp), onClick = { showQuickAddSheet = false; actions.onOpenTaskEditor(null) }) {
+                        PmCard(Modifier.weight(1f), softTint = true, padding = PaddingValues(14.dp), onClick = { showQuickAddSheet = false; editingTask = null; taskPrefillDay = Store.today(); taskPrefillStartMin = null; taskPrefillDurMin = null; showTaskSheet = true }) {
                             Text("Full Task", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text)
-                            Text("Subtasks & due date", fontSize = 11.sp, color = c.muted)
+                            Text("Time block & priority", fontSize = 11.sp, color = c.muted)
                         }
-                        PmCard(Modifier.weight(1f), softTint = true, padding = PaddingValues(14.dp), onClick = { showQuickAddSheet = false; actions.onAddExpense() }) {
-                            Text("Log Expense ₹", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text)
+                        PmCard(Modifier.weight(1f), softTint = true, padding = PaddingValues(14.dp), onClick = { showQuickAddSheet = false; editingExpense = null; showExpenseSheet = true }) {
+                            Text("Log Expense ${appearance.safeCurrency}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text)
                             Text("Track spending", fontSize = 11.sp, color = c.muted)
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PmCard(Modifier.weight(1f), softTint = true, padding = PaddingValues(14.dp), onClick = { showQuickAddSheet = false; actions.onManageNotes() }) {
+                        PmCard(Modifier.weight(1f), softTint = true, padding = PaddingValues(14.dp), onClick = { showQuickAddSheet = false; showNotesSheet = true }) {
                             Text("Quick Note", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text)
                             Text("Capture a thought", fontSize = 11.sp, color = c.muted)
                         }
                         PmCard(Modifier.weight(1f), softTint = true, padding = PaddingValues(14.dp), onClick = { showQuickAddSheet = false; route = V9Route.STUDIO }) {
                             Text("Customize Look", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text)
-                            Text("8 themes & dials", fontSize = 11.sp, color = c.muted)
+                            Text("8 themes & fonts", fontSize = 11.sp, color = c.muted)
                         }
                     }
                     SectionLabel("INSTANT FOCUS")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(5, 15, 25, 45).forEach { mins ->
                             Surface(
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp),
                                 color = if (mins == 25) c.accent else c.surfaceSoft,
                                 border = BorderStroke(1.dp, if (mins == 25) c.accent else c.border),
-                                onClick = {
-                                    showQuickAddSheet = false
-                                    actions.onStartFocus(mins * 60, 0L, "")
-                                    route = V9Route.FOCUS
-                                }
+                                onClick = { buzz(); showQuickAddSheet = false; actions.onStartFocus(mins * 60, 0L, ""); route = V9Route.FOCUS }
                             ) {
                                 Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                     Text("${mins}m", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (mins == 25) c.onAccent else c.text)
@@ -432,6 +478,65 @@ fun PriorityV9App(
                     }
                 }
             }
+        }
+
+        // Themed V10 Bottom Sheets (replacing clunky AlertDialogs!)
+        if (showExpenseSheet) {
+            ExpenseEditorSheet(
+                existing = editingExpense,
+                currencySymbol = appearance.safeCurrency,
+                onDismiss = { showExpenseSheet = false },
+                onSave = { title, amt, cat, dateIso ->
+                    buzz()
+                    actions.onSaveExpenseDirect(editingExpense?.index, title, amt, cat, dateIso)
+                },
+                onDelete = editingExpense?.let { ex ->
+                    {
+                        actions.onDeleteExpense(ex.index)
+                        scope.launch {
+                            val res = snackbarHostState.showSnackbar("Deleted ${ex.title}", actionLabel = "Undo")
+                            if (res == SnackbarResult.ActionPerformed) actions.onRestoreLastDeletedExpense()
+                        }
+                    }
+                }
+            )
+        }
+        if (showTaskSheet) {
+            TaskEditorSheet(
+                existing = editingTask,
+                prefillDayIso = taskPrefillDay,
+                prefillStartMinute = taskPrefillStartMin,
+                prefillDurationMinutes = taskPrefillDurMin,
+                onDismiss = { showTaskSheet = false },
+                onSave = { title, pri, cat, est, planDay, dueMs, notes ->
+                    buzz()
+                    actions.onSaveTaskDirect(editingTask?.id ?: 0L, title, pri, cat, est, planDay, dueMs, notes)
+                }
+            )
+        }
+        if (showBudgetsSheet) {
+            BudgetsSheet(snap.monthlyBudgetLimit, snap.categoryBudgets, appearance.safeCurrency, actions.onSaveBudget) { showBudgetsSheet = false }
+        }
+        if (showBillsSheet) {
+            RecurringBillsSheet(snap.recurringBills, appearance.safeCurrency, actions.onAddRecurringBill, actions.onDeleteRecurringBill, actions.onMarkBillPaid) { showBillsSheet = false }
+        }
+        if (showHabitsSheet) {
+            SimpleListSheet("Daily Habits", "Add a habit (e.g. Read 10 min)", snap.habits, snap.doneHabitsToday, actions.onAddHabit, actions.onToggleHabit, { _, h -> actions.onDeleteHabit(h) }) { showHabitsSheet = false }
+        }
+        if (showNotesSheet) {
+            SimpleListSheet("Quick Notes", "Jot down a thought…", snap.notes, onAdd = actions.onAddNote, onDelete = { idx, _ -> actions.onDeleteNote(idx) }) { showNotesSheet = false }
+        }
+        if (showShoppingSheet) {
+            SimpleListSheet("Shopping List", "Add item…", snap.shopping, onAdd = actions.onAddShopping, onDelete = { idx, _ -> actions.onDeleteShopping(idx) }) { showShoppingSheet = false }
+        }
+        if (showDrawerPicker) {
+            AppsPickerSheet("Choose Drawer Apps", snap.apps, snap.selectedAppPkgs, onSave = actions.onSaveDrawerApps) { showDrawerPicker = false }
+        }
+        if (showDockPicker) {
+            AppsPickerSheet("Essential Dock Apps", snap.apps, snap.essentialPkgs, maxSelect = 5, onSave = actions.onSaveEssentials) { showDockPicker = false }
+        }
+        if (showInsightsSheet) {
+            InsightsAssistantSheet(snap, actions) { showInsightsSheet = false }
         }
     }
 }

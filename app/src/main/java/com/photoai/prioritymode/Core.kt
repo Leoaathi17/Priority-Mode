@@ -407,6 +407,15 @@ object Notifier {
             Intent(c, AppReceiver::class.java).setAction(a).putExtra("id", t.id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val focusPi = PendingIntent.getActivity(
+            c, nid(t.id) + 40,
+            Intent(c, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("pm_action", "focus")
+                .putExtra("pm_task_id", t.id)
+                .putExtra("pm_task_title", t.title),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val n = NotificationCompat.Builder(c, "due_v3")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(t.title)
@@ -415,8 +424,8 @@ object Notifier {
             .setContentIntent(openMain(c))
             .setAutoCancel(true)
             .addAction(0, "Done", act(Scheduler.ACTION_DONE, 1))
-            .addAction(0, "Snooze 10 min", act(Scheduler.ACTION_SNOOZE, 2))
-            .addAction(0, "Tomorrow", act(Scheduler.ACTION_POSTPONE, 3))
+            .addAction(0, "Focus 25m", focusPi)
+            .addAction(0, "Snooze", act(Scheduler.ACTION_SNOOZE, 2))
             .build()
         post(c, nid(t.id), n)
     }

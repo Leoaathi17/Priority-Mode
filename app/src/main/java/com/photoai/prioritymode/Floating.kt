@@ -114,7 +114,14 @@ class FloatingService : Service() {
                     setOnCheckedChangeListener { _, on -> if (on) complete(t) }
                 })
             }
-            card.addView(ctx.btn("Open Priority Mode") { openApp() })
+            card.addView(ctx.row(
+                ctx.btn("+ Expense") {
+                    startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("pm_action", "new_expense"))
+                    expanded = false
+                    build()
+                }.weighted(),
+                ctx.btn("Open App") { openApp() }.weighted()
+            ))
             card
         }
 

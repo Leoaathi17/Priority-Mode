@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_task"
+        android:enabled="true"
+        android:icon="@drawable/ic_action_add"
+        android:shortcutShortLabel="@string/shortcut_new_task">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.photoai.prioritymode"
+            android:targetClass="com.photoai.prioritymode.MainActivity">
+            <extra android:name="pm_action" android:value="new_task" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="new_expense"
+        android:enabled="true"
+        android:icon="@drawable/ic_nav_plan"
+        android:shortcutShortLabel="@string/shortcut_new_expense">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.photoai.prioritymode"
+            android:targetClass="com.photoai.prioritymode.MainActivity">
+            <extra android:name="pm_action" android:value="new_expense" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="start_focus"
+        android:enabled="true"
+        android:icon="@drawable/ic_nav_focus"
+        android:shortcutShortLabel="@string/shortcut_focus">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.photoai.prioritymode"
+            android:targetClass="com.photoai.prioritymode.MainActivity">
+            <extra android:name="pm_action" android:value="focus" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="appearance_studio"
+        android:enabled="true"
+        android:icon="@drawable/ic_action_settings"
+        android:shortcutShortLabel="@string/shortcut_studio">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.photoai.prioritymode"
+            android:targetClass="com.photoai.prioritymode.MainActivity">
+            <extra android:name="pm_action" android:value="studio" />
+        </intent>
+    </shortcut>
+</shortcuts>

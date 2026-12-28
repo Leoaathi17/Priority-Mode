@@ -23,6 +23,15 @@ enum class HeaderStyle(val label: String) {
     MINIMAL("Minimal")
 }
 
+enum class FontStyle(val label: String) {
+    DEFAULT("Clean Sans"),
+    SERIF("Editorial Serif"),
+    MONO("Precision Mono")
+}
+
+val DEFAULT_MODULE_ORDER = listOf("focus", "metrics", "tasks", "habits", "dock")
+val CURRENCY_OPTIONS = listOf("₹", "$", "€", "£")
+
 data class ThemePreset(
     val id: String,
     val name: String,
@@ -48,15 +57,28 @@ data class AppearanceConfig(
     val dialStyle: DialStyle = DialStyle.RING,
     val cardStyle: CardStyle = CardStyle.HAIRLINE,
     val headerStyle: HeaderStyle = HeaderStyle.SERIF,
+    val fontStyle: FontStyle = FontStyle.DEFAULT,
     val cornerRadiusDp: Int = 20,
     val showFocus: Boolean = true,
     val showTasks: Boolean = true,
     val showMetrics: Boolean = true,
     val showHabits: Boolean = true,
-    val showDock: Boolean = true
+    val showDock: Boolean = true,
+    val monoIcons: Boolean = false,
+    val currencySymbol: String = "₹",
+    val hideBalances: Boolean = false,
+    val autoThemeByMode: Boolean = false,
+    val followSystemDark: Boolean = false,
+    val hapticsEnabled: Boolean = true,
+    val moduleOrder: List<String> = DEFAULT_MODULE_ORDER
 ) {
     val preset: ThemePreset get() = AppearanceCatalog.presetById(presetId)
     val clampedRadiusDp: Int get() = cornerRadiusDp.coerceIn(4, 28)
+    val safeCurrency: String get() = currencySymbol.takeIf { it in CURRENCY_OPTIONS } ?: "₹"
+    val normalizedModuleOrder: List<String> get() {
+        val valid = moduleOrder.filter { it in DEFAULT_MODULE_ORDER }.distinct()
+        return valid + DEFAULT_MODULE_ORDER.filter { it !in valid }
+    }
     val onAccentArgb: Long get() = PriorityLogic.readableOn(
         accentArgb.toInt(),
         darkInk = 0xFF111111.toInt(),
@@ -71,8 +93,19 @@ data class AppearanceConfig(
         headerStyle = preset.defaultHeader
     )
 
+    fun moveModule(key: String, delta: Int): AppearanceConfig {
+        val list = normalizedModuleOrder.toMutableList()
+        val idx = list.indexOf(key)
+        if (idx < 0) return this
+        val target = (idx + delta).coerceIn(0, list.lastIndex)
+        if (target == idx) return this
+        val item = list.removeAt(idx)
+        list.add(target, item)
+        return copy(moduleOrder = list)
+    }
+
     fun summaryLine(): String =
-        "${preset.name} · ${dialStyle.label} · ${cardStyle.label} · ${clampedRadiusDp}dp"
+        "${preset.name} · ${dialStyle.label} · ${cardStyle.label} · ${fontStyle.label} · ${clampedRadiusDp}dp"
 }
 
 object AppearanceCatalog {
@@ -222,6 +255,29 @@ object AppearanceCatalog {
     fun presetById(id: String?): ThemePreset =
         presets.firstOrNull { it.id == id } ?: presets.first()
 
+    /** Automatically maps Focus Mode -> curated theme when autoThemeByMode is enabled. */
+    fun presetIdForMode(mode: String): String = when (mode.lowercase()) {
+        "work" -> "swiss"
+        "study" -> "zen"
+        "sleep" -> "oled"
+        "driving" -> "leica"
+        "personal" -> "espresso"
+        "emergency" -> "obsidian"
+        else -> "editorial"
+    }
+
+    /** Parses a #RRGGBB or RRGGBB hex string into an opaque ARGB Long, or null if invalid. */
+    fun parseHexColor(raw: String): Long? {
+        val clean = raw.trim().removePrefix("#").uppercase()
+        if (!clean.matches(Regex("[0-9A-F]{6}"))) return null
+        return (0xFF000000L or clean.toLong(16))
+    }
+
+    fun isBackupStale(lastBackupAtMs: Long, nowMs: Long, maxAgeDays: Int = 14): Boolean {
+        if (lastBackupAtMs <= 0L) return true
+        return (nowMs - lastBackupAtMs) > maxAgeDays * 86_400_000L
+    }
+
     fun parseDial(name: String?, fallback: DialStyle = DialStyle.RING): DialStyle =
         DialStyle.entries.firstOrNull { it.name == name } ?: fallback
 
@@ -230,6 +286,9 @@ object AppearanceCatalog {
 
     fun parseHeader(name: String?, fallback: HeaderStyle = HeaderStyle.SERIF): HeaderStyle =
         HeaderStyle.entries.firstOrNull { it.name == name } ?: fallback
+
+    fun parseFont(name: String?, fallback: FontStyle = FontStyle.DEFAULT): FontStyle =
+        FontStyle.entries.firstOrNull { it.name == name } ?: fallback
 }
 
 object OnboardingLogic {

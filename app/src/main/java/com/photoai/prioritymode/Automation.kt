@@ -59,5 +59,14 @@ object Automation {
             Store.setBool(c, "focus_mute_nonurgent", false)
             Store.setBool(c, "automation_sleep_saved", false)
         }
+        try {
+            val cfg = com.photoai.prioritymode.v9.ThemeStore.load(c)
+            if (cfg.autoThemeByMode) {
+                val targetPreset = com.photoai.prioritymode.v9.AppearanceCatalog.presetById(
+                    com.photoai.prioritymode.v9.AppearanceCatalog.presetIdForMode(mode)
+                )
+                com.photoai.prioritymode.v9.ThemeStore.save(c, cfg.withPreset(targetPreset))
+            }
+        } catch (_: Exception) {}
     }
 }

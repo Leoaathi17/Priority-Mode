@@ -277,4 +277,39 @@ class PriorityModeSmokeTest {
         val allReq = items.map { if (it.required) it.copy(granted = true) else it }
         assertTrue(com.photoai.prioritymode.v9.OnboardingLogic.allRequiredGranted(allReq))
     }
+
+    @Test
+    fun smoke_v10_timelineLogic() {
+        val events = listOf(
+            com.photoai.prioritymode.v9.TimelineEventInput(1L, "Deep Work", "Work", 9 * 60 + 45, 90, 2, false),
+            com.photoai.prioritymode.v9.TimelineEventInput(2L, "Team Meeting", "Meeting", 12 * 60, 60, 1, false),
+            com.photoai.prioritymode.v9.TimelineEventInput(3L, "Shower", "Personal", 7 * 60 + 45, 15, 0, true)
+        )
+        // Now = 12:23 -> Shower is PAST, Deep Work is PAST, 45m free gap between 11:15 and 12:00, Team Meeting is IN_PROGRESS!
+        val rows = com.photoai.prioritymode.v9.TimelineLogic.buildRows(events, isToday = true, nowMinuteOfDay = 12 * 60 + 23, nowSecondOfMinute = 5)
+        assertTrue(rows.any { it.kind == com.photoai.prioritymode.v9.TimelineRowKind.FREE_GAP && it.durationMinutes == 45 })
+        val meeting = rows.first { it.kind == com.photoai.prioritymode.v9.TimelineRowKind.EVENT && it.title == "Team Meeting" }
+        assertEquals(com.photoai.prioritymode.v9.TimelineStatus.IN_PROGRESS, meeting.status)
+        assertEquals(36 * 60 + 55, meeting.remainingSeconds)
+        assertEquals("1 h 30 min", com.photoai.prioritymode.v9.TimelineLogic.formatDuration(90))
+        assertEquals("12:00", com.photoai.prioritymode.v9.TimelineLogic.formatClock(12 * 60))
+        assertEquals("1:00", com.photoai.prioritymode.v9.TimelineLogic.formatClock(13 * 60))
+    }
+
+    @Test
+    fun smoke_v10_customizationAndFreshness() {
+        assertEquals(0xFFFF5A36L, com.photoai.prioritymode.v9.AppearanceCatalog.parseHexColor("#ff5a36"))
+        assertEquals(null, com.photoai.prioritymode.v9.AppearanceCatalog.parseHexColor("xyz"))
+        assertEquals("swiss", com.photoai.prioritymode.v9.AppearanceCatalog.presetIdForMode("Work"))
+        assertEquals("oled", com.photoai.prioritymode.v9.AppearanceCatalog.presetIdForMode("Sleep"))
+
+        val base = com.photoai.prioritymode.v9.AppearanceConfig()
+        val moved = base.moveModule("tasks", -1)
+        assertEquals("tasks", moved.normalizedModuleOrder[1])
+
+        val now = 20L * 86_400_000L
+        assertTrue(com.photoai.prioritymode.v9.AppearanceCatalog.isBackupStale(0L, now))
+        assertTrue(com.photoai.prioritymode.v9.AppearanceCatalog.isBackupStale(1L * 86_400_000L, now))
+        assertFalse(com.photoai.prioritymode.v9.AppearanceCatalog.isBackupStale(15L * 86_400_000L, now))
+    }
 }

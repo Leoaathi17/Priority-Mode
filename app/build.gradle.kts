@@ -12,8 +12,8 @@ android {
         applicationId = "com.photoai.prioritymode"
         minSdk = 23
         targetSdk = 36
-        versionCode = 900
-        versionName = "9.0.0"
+        versionCode = 1000
+        versionName = "10.0.0"
     }
 
     buildFeatures {
@@ -42,7 +42,12 @@ android {
         }
         getByName("release") {
             isDebuggable = false
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             // Release signing is enabled only when a permanent key is configured.
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }

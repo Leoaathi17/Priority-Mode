@@ -280,26 +280,28 @@ class MainActivity : AppCompatActivity() {
     private var v9RefreshSeq = 0
     private val v9SnapshotState = mutableStateOf(V9Snapshot())
     private val v9AppearanceState = mutableStateOf(AppearanceConfig())
+    private val v9LockedState = mutableStateOf(false)
+    private val v9ShortcutActionState = mutableStateOf<String?>(null)
+    private var lastDeletedExpenseJson: org.json.JSONObject? = null
     private val appBitmapCache = android.util.LruCache<String, android.graphics.Bitmap>(60)
 
     private fun cachedAppIconBitmap(pkg: String): android.graphics.Bitmap? {
-        synchronized(appBitmapCache) {
-            appBitmapCache.get(pkg)?.let { return it }
-        }
+        synchronized(appBitmapCache) { appBitmapCache.get(pkg)?.let { return it } }
         return try {
             val d = cachedAppIcon(pkg) ?: return null
             val bmp = d.toBitmap(96, 96)
             synchronized(appBitmapCache) { appBitmapCache.put(pkg, bmp) }
             bmp
-        } catch (_: Exception) {
-            null
-        }
+        } catch (_: Exception) { null }
     }
 
     private fun refreshV9Snapshot() {
         try {
             val today = Store.today()
-            val allTasks = Store.tasks(this)
+            val allStored = Store.all(this)
+            val allTasks = allStored.filter { it.deletedAt == 0L }
+            val duplicateCount = allStored.groupBy { it.id }.count { it.value.size > 1 }
+            val blankCount = allTasks.count { it.title.isBlank() }
             val dates = Store.dates(this)
             val expRows = expenseRows()
             val expSummary = PriorityLogic.summarizeExpenses(expRows)
@@ -316,12 +318,38 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             }
+            val billsJson = MoneySupport.recurringBills(this)
+            val billsList = mutableListOf<com.photoai.prioritymode.v9.RecurringBillItem>()
+            for (i in 0 until billsJson.length()) {
+                val b = billsJson.optJSONObject(i) ?: continue
+                billsList.add(
+                    com.photoai.prioritymode.v9.RecurringBillItem(
+                        id = b.optLong("id", i.toLong()),
+                        title = b.optString("title", "Bill"),
+                        amount = b.optDouble("amount", 0.0),
+                        category = b.optString("category", "Bills"),
+                        dayOfMonth = b.optInt("day", 1).coerceIn(1, 28)
+                    )
+                )
+            }
             val budgets = MoneySupport.budgets(this)
+            val catBudgets = budgets.filterKeys { it != "MONTHLY_TOTAL" }
+            val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val monthFmt = java.text.SimpleDateFormat("yyyy-MM", Locale.US)
+            val expLast7 = (6 downTo 0).map { ago ->
+                val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -ago) }
+                val k = dayFmt.format(c.time)
+                DateFormat.format("EE", c).toString().take(2) to (expSummary.dailyTotals[k] ?: 0.0)
+            }
+            val expLast6m = (5 downTo 0).map { ago ->
+                val c = Calendar.getInstance().apply { set(Calendar.DAY_OF_MONTH, 1); add(Calendar.MONTH, -ago) }
+                val k = monthFmt.format(c.time)
+                DateFormat.format("MMM", c).toString() to (expSummary.monthlyTotals[k] ?: 0.0)
+            }
+
             val habits = V2Store.habits(this)
             val habitDoneMap = V2Store.map(this, "habit_done")
-            val doneToday = habits.filter { h ->
-                habitDoneMap[h].orEmpty().split(',').any { it == today }
-            }.toSet()
+            val doneToday = habits.filter { h -> habitDoneMap[h].orEmpty().split(',').any { it == today } }.toSet()
 
             val fPrefs = FocusSupport.prefs(this)
             val now = System.currentTimeMillis()
@@ -346,23 +374,39 @@ class MainActivity : AppCompatActivity() {
                 val sec = fHistory.filter { it.third && Store.dayStr(Calendar.getInstance().apply { timeInMillis = it.first }) == k }.sumOf { it.second }
                 DateFormat.format("EEE", c).toString().take(2) to sec
             }
+
+            val usageOk = hasUsageAccess()
+            val selectedPkgs = Store.apps(this)
+            val usageMins = if (usageOk && appsLoaded) {
+                allAppsCache.filter { it.pkg in selectedPkgs }.associate { a ->
+                    a.pkg to (FeatureExtras.usageToday(this, a.pkg) / 60_000L).toInt()
+                }.filterValues { it > 0 }
+            } else emptyMap()
+
             val essentialPkgs = getSharedPreferences("pm_home_essentials", MODE_PRIVATE).getStringSet("packages", emptySet()) ?: emptySet()
+            val cap = getSharedPreferences("priority", MODE_PRIVATE).getInt("v3_daily_capacity", 240).coerceIn(15, 1440)
+            v9AppearanceState.value = ThemeStore.effectiveConfig(this, ThemeStore.load(this))
             v9RefreshSeq++
             v9SnapshotState.value = V9Snapshot(
                 tasks = allTasks,
                 dates = dates,
                 expenses = expenses,
+                recurringBills = billsList,
                 expenseSummary = expSummary,
                 monthlyBudgetLimit = budgets["MONTHLY_TOTAL"] ?: 0.0,
+                categoryBudgets = catBudgets,
+                expenseLast7Days = expLast7,
+                expenseLast6Months = expLast6m,
                 habits = habits,
                 doneHabitsToday = doneToday,
-                notesCount = V2Store.list(this, "notes").size,
-                shoppingCount = V2Store.list(this, "shopping").size,
+                notes = V2Store.list(this, "notes"),
+                shopping = V2Store.list(this, "shopping"),
                 apps = if (appsLoaded) allAppsCache else emptyList(),
-                selectedAppPkgs = Store.apps(this),
+                selectedAppPkgs = selectedPkgs,
                 hiddenAppPkgs = V2Store.hidden(this),
                 essentialPkgs = essentialPkgs,
                 appGroups = V2Store.appGroups(this),
+                appUsageMinutes = usageMins,
                 appColumns = V2Store.int(this, "app_cols", 4).coerceIn(3, 5),
                 appsLoaded = appsLoaded,
                 focusActive = fActive,
@@ -375,8 +419,13 @@ class MainActivity : AppCompatActivity() {
                 focusWeekSeconds = weekSec,
                 focusStreakDays = streak,
                 focusLast7Days = last7,
+                intelligence = ProductivityIntelligence.summarize(this),
+                dailyCapacityMinutes = cap,
+                duplicateTaskCount = duplicateCount,
+                blankTaskCount = blankCount,
+                lastBackupAt = ThemeStore.lastBackupAt(this),
                 homeRoleHeld = isPriorityHomeRoleHeld(),
-                usageAccessGranted = hasUsageAccess(),
+                usageAccessGranted = usageOk,
                 appLockEnabled = securityEnabled(),
                 mindfulPauseEnabled = V2Store.bool(this, "launch_pause_enabled", false),
                 floatingEnabled = Store.bool(this, "floating", false),
@@ -384,76 +433,78 @@ class MainActivity : AppCompatActivity() {
                 dataVersion = v9RefreshSeq
             )
         } catch (e: Exception) {
-            android.util.Log.e("PriorityMode", "V9 snapshot error", e)
+            android.util.Log.e("PriorityMode", "V10 snapshot error", e)
         }
     }
 
-    private fun openExploreDialog() {
-        val names = hobbyCatalog.map { "${it.name} · ${it.category}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Explore hobbies & calm breaks")
-            .setItems(names) { _, idx ->
-                val h = hobbyCatalog[idx]
-                AlertDialog.Builder(this)
-                    .setTitle(h.name)
-                    .setMessage("${h.intro}\n\nFirst step: ${h.firstStep}\n\nDid you know: ${h.fact}")
-                    .setPositiveButton("Try for 5 min") { _, _ -> startFocusTimerSeconds(5 * 60, 0L, h.name) }
-                    .setNeutralButton("Add as task") { _, _ -> createQuickTaskFromText("${h.name}: ${h.firstStep} #hobby") }
-                    .setNegativeButton("Close", null)
-                    .show()
-            }
-            .setNegativeButton("Close", null)
-            .show()
+    private fun exportTasksCsvShare() {
+        val sb = StringBuilder("Type,Title,Priority,PlanDay,Category,EstimateMin,Done\n")
+        Store.tasks(this).forEach { t ->
+            fun esc(s: String) = "\"" + s.replace("\"", "\"\"") + "\""
+            sb.append("Task,${esc(t.title)},${t.priority},${esc(t.planDay)},${esc(t.category)},${t.estimate},${t.done}\n")
+        }
+        val today = Store.today()
+        val doneMap = V2Store.map(this, "habit_done")
+        V2Store.habits(this).forEach { h ->
+            val count = doneMap[h].orEmpty().split(',').count { it.isNotBlank() }
+            sb.append("Habit,\"${h.replace("\"", "\"\"")}\",0,$today,Habit,$count,${doneMap[h].orEmpty().contains(today)}\n")
+        }
+        val share = Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_TEXT, sb.toString()).putExtra(Intent.EXTRA_SUBJECT, "priority-mode-tasks-$today.csv")
+        startActivity(Intent.createChooser(share, "Export tasks & habits CSV"))
     }
 
     private fun buildV9Actions(): V9Actions = V9Actions(
         onRefresh = { refreshV9Snapshot() },
         onQuickAddTask = { raw -> createQuickTaskFromText(raw) },
         onOpenTaskEditor = { task -> taskDialog(task) },
+        onSaveTaskDirect = { existingId, title, priority, category, estimate, planDay, dueMs, notes ->
+            val list = Store.tasks(this)
+            val existing = if (existingId > 0L) list.firstOrNull { it.id == existingId } else null
+            if (existing != null) {
+                existing.title = title; existing.priority = priority; existing.category = category
+                existing.estimate = estimate; existing.planDay = planDay; existing.due = dueMs; existing.notes = notes
+                Store.save(this, list); Scheduler.schedule(this, existing)
+            } else {
+                val created = Task(id = System.currentTimeMillis(), title = title, priority = priority, due = dueMs, planDay = planDay, category = category, estimate = estimate, notes = notes)
+                list.add(created); Store.save(this, list); Scheduler.schedule(this, created)
+            }
+            if (category.isNotBlank()) Store.addCategory(this, category)
+            refreshV9Snapshot()
+        },
         onToggleTaskDone = { task ->
             val list = Store.tasks(this)
-            val idx = list.indexOfFirst { it.id == task.id }
-            if (idx >= 0) {
-                val t = list[idx]
-                t.done = !t.done
-                t.doneAt = if (t.done) System.currentTimeMillis() else 0L
-                Store.save(this, list)
-                refreshV9Snapshot()
+            list.firstOrNull { it.id == task.id }?.let { t ->
+                t.done = !t.done; t.doneAt = if (t.done) System.currentTimeMillis() else 0L
+                Store.save(this, list); refreshV9Snapshot()
             }
         },
         onDeleteTask = { task ->
             val all = Store.all(this)
             all.firstOrNull { it.id == task.id }?.deletedAt = System.currentTimeMillis()
-            Store.saveAll(this, all)
-            refreshV9Snapshot()
+            Store.saveAll(this, all); refreshV9Snapshot()
+        },
+        onRestoreTask = { task ->
+            val all = Store.all(this)
+            all.firstOrNull { it.id == task.id }?.deletedAt = 0L
+            Store.saveAll(this, all); refreshV9Snapshot()
         },
         onPostponeTask = { task ->
             val list = Store.tasks(this)
-            val t = list.firstOrNull { it.id == task.id }
-            if (t != null) {
+            list.firstOrNull { it.id == task.id }?.let { t ->
                 val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 1) }
-                t.planDay = Store.dayStr(c)
-                if (t.due > 0L) t.due += 86_400_000L
-                Store.save(this, list)
-                Scheduler.schedule(this, t)
+                t.planDay = Store.dayStr(c); if (t.due > 0L) t.due += 86_400_000L
+                Store.save(this, list); Scheduler.schedule(this, t)
                 Toast.makeText(this, "Moved to tomorrow", Toast.LENGTH_SHORT).show()
                 refreshV9Snapshot()
             }
         },
         onStartFocus = { sec, taskId, title -> startFocusTimerSeconds(sec, taskId, title) },
-        onExtendFocus = { mins ->
-            FocusSupport.extendSession(this, mins)
-            Toast.makeText(this, "Extended by $mins minutes", Toast.LENGTH_SHORT).show()
-            refreshV9Snapshot()
-        },
-        onStopFocus = {
-            FocusSupport.stopSession(this)
-            focusTimerRunning = false
-            PriorityWidgetProvider.refresh(this)
-            refreshV9Snapshot()
-        },
+        onExtendFocus = { mins -> FocusSupport.extendSession(this, mins); refreshV9Snapshot() },
+        onStopFocus = { FocusSupport.stopSession(this); focusTimerRunning = false; PriorityWidgetProvider.refresh(this); refreshV9Snapshot() },
         onSetFocusMode = { mode ->
             Automation.applyMode(this, mode)
+            v9AppearanceState.value = ThemeStore.effectiveConfig(this, ThemeStore.load(this))
+            applySystemBarAppearance(v9AppearanceState.value)
             Toast.makeText(this, "$mode mode active", Toast.LENGTH_SHORT).show()
             refreshV9Snapshot()
         },
@@ -463,42 +514,122 @@ class MainActivity : AppCompatActivity() {
             val days = m[habit].orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
             if (today in days) days.remove(today) else days.add(today)
             if (days.isEmpty()) m.remove(habit) else m[habit] = days.joinToString(",")
-            V2Store.saveMap(this, "habit_done", m)
+            V2Store.saveMap(this, "habit_done", m); refreshV9Snapshot()
+        },
+        onAddHabit = { h ->
+            val list = V2Store.habits(this).toMutableList()
+            if (h !in list) { list.add(h); V2Store.saveList(this, "habits", list) }
+            refreshV9Snapshot()
+        },
+        onDeleteHabit = { h ->
+            V2Store.saveList(this, "habits", V2Store.habits(this).filter { it != h })
+            refreshV9Snapshot()
+        },
+        onAddNote = { n ->
+            val list = V2Store.list(this, "notes").toMutableList(); list.add(0, n)
+            V2Store.saveList(this, "notes", list); refreshV9Snapshot()
+        },
+        onDeleteNote = { idx ->
+            val list = V2Store.list(this, "notes").toMutableList()
+            if (idx in list.indices) { list.removeAt(idx); V2Store.saveList(this, "notes", list) }
+            refreshV9Snapshot()
+        },
+        onAddShopping = { s ->
+            val list = V2Store.list(this, "shopping").toMutableList(); list.add(s)
+            V2Store.saveList(this, "shopping", list); refreshV9Snapshot()
+        },
+        onDeleteShopping = { idx ->
+            val list = V2Store.list(this, "shopping").toMutableList()
+            if (idx in list.indices) { list.removeAt(idx); V2Store.saveList(this, "shopping", list) }
             refreshV9Snapshot()
         },
         onLaunchApp = { app -> launchApp(app) },
-        onAppInfo = { app ->
-            try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.pkg}"))) } catch (_: Exception) {}
+        onAppInfo = { app -> try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.pkg}"))) } catch (_: Exception) {} },
+        onToggleHiddenApp = { pkg ->
+            val set = V2Store.hidden(this)
+            if (pkg in set) set.remove(pkg) else set.add(pkg)
+            V2Store.setHidden(this, set); refreshV9Snapshot()
         },
-        onChooseDrawerApps = { chooseAppsDialog { refreshV9Snapshot() } },
-        onChooseDockApps = { chooseHomeAppsDialog() },
+        onSetAppCategory = { pkg, cat -> V2Store.setAppGroup(this, pkg, cat); refreshV9Snapshot() },
+        onSaveDrawerApps = { pkgs -> Store.setApps(this, pkgs); refreshV9Snapshot() },
+        onSaveEssentials = { pkgs -> getSharedPreferences("pm_home_essentials", MODE_PRIVATE).edit().putStringSet("packages", pkgs).apply(); refreshV9Snapshot() },
         onChooseFocusApps = { chooseFocusAppsDialog { refreshV9Snapshot() } },
-        onSaveEssentials = { pkgs ->
-            getSharedPreferences("pm_home_essentials", MODE_PRIVATE).edit().putStringSet("packages", pkgs).apply()
+        onSetAppColumns = { cols -> V2Store.putInt(this, "app_cols", cols.coerceIn(3, 5)); refreshV9Snapshot() },
+        onSaveExpenseDirect = { index, title, amt, cat, dateIso ->
+            val rows = MoneySupport.rows(this)
+            val obj = org.json.JSONObject().put("title", title).put("amount", amt).put("category", cat).put("date", dateIso).put("source", "manual")
+            if (index != null && index in 0 until rows.length()) rows.put(index, obj) else rows.put(obj)
+            MoneySupport.saveRows(this, rows)
+            MoneySupport.learnCategory(this, title, cat)
             refreshV9Snapshot()
         },
-        onSetAppColumns = { cols ->
-            V2Store.putInt(this, "app_cols", cols.coerceIn(3, 5))
+        onDeleteExpense = { idx ->
+            val rows = MoneySupport.rows(this)
+            if (idx in 0 until rows.length()) {
+                lastDeletedExpenseJson = rows.optJSONObject(idx)
+                val out = org.json.JSONArray()
+                for (i in 0 until rows.length()) if (i != idx) out.put(rows.get(i))
+                MoneySupport.saveRows(this, out)
+                refreshV9Snapshot()
+            }
+        },
+        onRestoreLastDeletedExpense = {
+            lastDeletedExpenseJson?.let { o ->
+                val rows = MoneySupport.rows(this); rows.put(o); MoneySupport.saveRows(this, rows)
+                lastDeletedExpenseJson = null; refreshV9Snapshot()
+            }
+        },
+        onSaveBudget = { key, limit ->
+            val map = MoneySupport.budgets(this)
+            if (limit > 0.0) map[key] = limit else map.remove(key)
+            MoneySupport.saveBudgets(this, map)
+            Toast.makeText(this, "Budget updated", Toast.LENGTH_SHORT).show()
             refreshV9Snapshot()
         },
-        onAddExpense = { addExpenseDialog() },
-        onEditExpense = { idx -> MoneySupport.editExpenseDialog(this, idx) { refreshV9Snapshot() } },
-        onManageBudgets = { MoneySupport.manageBudgetsDialog(this) { refreshV9Snapshot() } },
-        onManageRecurring = { MoneySupport.recurringBillsDialog(this) { refreshV9Snapshot() } },
+        onAddRecurringBill = { title, amt, cat, day ->
+            val arr = MoneySupport.recurringBills(this)
+            val id = System.currentTimeMillis()
+            arr.put(org.json.JSONObject().put("id", id).put("title", title).put("amount", amt).put("category", cat).put("day", day))
+            MoneySupport.saveRecurringBills(this, arr)
+            MoneySupport.scheduleNextBillReminder(this, id, "$title (${v9AppearanceState.value.safeCurrency}${amt.toInt()})", day)
+            refreshV9Snapshot()
+        },
+        onDeleteRecurringBill = { id ->
+            val arr = MoneySupport.recurringBills(this)
+            val out = org.json.JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optLong("id") != id) out.put(o)
+            }
+            MoneySupport.saveRecurringBills(this, out); refreshV9Snapshot()
+        },
+        onMarkBillPaid = { bill ->
+            val rows = MoneySupport.rows(this)
+            rows.put(org.json.JSONObject().put("title", bill.title).put("amount", bill.amount).put("category", bill.category).put("date", Store.today()).put("source", "recurring"))
+            MoneySupport.saveRows(this, rows)
+            Toast.makeText(this, "Logged ${bill.title} as paid", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
         onExpenseReminders = { showExpenseReminders() },
-        onSearchExpenses = { MoneySupport.searchAllExpensesDialog(this) { refreshV9Snapshot() } },
         onImportExpenseShare = { showShareImportHelp() },
         onExportExpensesCsv = { exportExpensesCsv() },
+        onExportTasksCsv = { exportTasksCsvShare() },
         onAddDate = { dateDialog() },
         onOpenTamilCalendar = { startActivity(Intent(this, TamilCalendarActivity::class.java)) },
         onTemplates = { templatesDialog() },
         onSmartPlan = { autoArrangeToday() },
-        onManageHabits = { manageHabits() },
-        onManageNotes = { manageList("notes", "Quick notes") },
-        onManageShopping = { manageList("shopping", "Shopping list") },
-        onOpenExplore = { openExploreDialog() },
-        onOpenAssistant = { V3Hub.show(this) },
-        onExportBackup = { backupExport() },
+        onSetDailyCapacity = { mins ->
+            getSharedPreferences("priority", MODE_PRIVATE).edit().putInt("v3_daily_capacity", mins.coerceIn(15, 1440)).putBoolean("v3_has_daily_capacity", true).apply()
+            refreshV9Snapshot()
+        },
+        onCleanupBadTasks = {
+            val all = Store.all(this).filter { it.title.isNotBlank() }.distinctBy { it.id }
+            Store.saveAll(this, all)
+            Toast.makeText(this, "Data health verified", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onOpenAssistantOnline = { OnlineAssistant.show(this) },
+        onExportBackup = { ThemeStore.markBackupNow(this); backupExport() },
         onRestoreBackup = { backupImport() },
         onToggleFloating = { toggleFloating(!Store.bool(this, "floating", false)) },
         onLauncherModeDialog = { launcherModeDialog() },
@@ -517,17 +648,26 @@ class MainActivity : AppCompatActivity() {
             try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
             catch (_: Exception) { Toast.makeText(this, "Open Settings → Apps → Special app access → Usage access", Toast.LENGTH_LONG).show() }
         },
+        onTriggerPinUnlock = { securityPromptShown = false; showAppUnlock() },
         onGetAppIconBitmap = { pkg -> cachedAppIconBitmap(pkg) }
     )
+
+    private fun applySystemBarAppearance(cfg: AppearanceConfig) {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !cfg.preset.isDark
+            isAppearanceLightNavigationBars = !cfg.preset.isDark
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(androidx.appcompat.R.style.Theme_AppCompat_NoActionBar)
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        val initialAppearance = ThemeStore.load(this)
+        val initialAppearance = ThemeStore.effectiveConfig(this, ThemeStore.load(this))
         v9AppearanceState.value = initialAppearance
         val showOnboarding = !ThemeStore.isOnboardingDone(this)
+        v9LockedState.value = securityEnabled()
         refreshV9Snapshot()
         val actions = buildV9Actions()
 
@@ -536,14 +676,14 @@ class MainActivity : AppCompatActivity() {
                 snap = v9SnapshotState.value,
                 appearance = v9AppearanceState.value,
                 startInOnboarding = showOnboarding,
+                isLocked = v9LockedState.value,
+                pendingShortcutAction = v9ShortcutActionState.value,
+                onClearShortcutAction = { v9ShortcutActionState.value = null },
                 actions = actions,
                 onAppearanceChange = { next ->
                     v9AppearanceState.value = next
                     ThemeStore.save(this, next)
-                    WindowCompat.getInsetsController(window, window.decorView).apply {
-                        isAppearanceLightStatusBars = !next.preset.isDark
-                        isAppearanceLightNavigationBars = !next.preset.isDark
-                    }
+                    applySystemBarAppearance(next)
                 },
                 onFinishOnboarding = {
                     ThemeStore.setOnboardingDone(this, true)
@@ -555,16 +695,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         window.decorView.post {
-            WindowCompat.getInsetsController(window, window.decorView).apply {
-                isAppearanceLightStatusBars = !initialAppearance.preset.isDark
-                isAppearanceLightNavigationBars = !initialAppearance.preset.isDark
-            }
-            if (securityEnabled()) { securityUnlockedThisForeground = false; showAppUnlock() }
+            applySystemBarAppearance(initialAppearance)
+            if (securityEnabled()) { securityUnlockedThisForeground = false; v9LockedState.value = true; showAppUnlock() }
 
             Thread({
                 val loaded = try { launchableApps() } catch (_: Exception) { emptyList() }
-                val essentialPkgs = getSharedPreferences("pm_home_essentials", MODE_PRIVATE)
-                    .getStringSet("packages", emptySet()) ?: emptySet()
+                val essentialPkgs = getSharedPreferences("pm_home_essentials", MODE_PRIVATE).getStringSet("packages", emptySet()) ?: emptySet()
                 loaded.filter { it.pkg in essentialPkgs }.take(10).forEach { cachedAppIconBitmap(it.pkg) }
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
@@ -573,7 +709,6 @@ class MainActivity : AppCompatActivity() {
                         refreshV9Snapshot()
                     }
                 }
-
                 try {
                     WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(
                         "reminders", ExistingPeriodicWorkPolicy.KEEP,
@@ -584,10 +719,8 @@ class MainActivity : AppCompatActivity() {
                 val metaPrefs = getSharedPreferences("pm_v8_meta", MODE_PRIVATE)
                 val today = Store.today()
                 if (PriorityLogic.shouldRescheduleDaily(metaPrefs.getString("last_reschedule_day", ""), today)) {
-                    try {
-                        Scheduler.rescheduleAll(applicationContext)
-                        metaPrefs.edit().putString("last_reschedule_day", today).apply()
-                    } catch (e: Exception) { android.util.Log.e("PriorityMode", "Alarms failed", e) }
+                    try { Scheduler.rescheduleAll(applicationContext); metaPrefs.edit().putString("last_reschedule_day", today).apply() }
+                    catch (e: Exception) { android.util.Log.e("PriorityMode", "Alarms failed", e) }
                 }
                 try { BedtimeService.start(applicationContext) } catch (e: Exception) { android.util.Log.e("PriorityMode", "Service failed", e) }
                 try { if (Store.bool(applicationContext, "floating", false) && Settings.canDrawOverlays(applicationContext)) FloatingService.start(applicationContext) }
@@ -603,22 +736,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleWidgetAction(incoming: Intent?) {
         val action = incoming?.getStringExtra("pm_action") ?: return
+        val taskId = incoming.getLongExtra("pm_task_id", 0L)
+        val taskTitle = incoming.getStringExtra("pm_task_title").orEmpty()
         incoming.removeExtra("pm_action")
         handler.post {
             if (isFinishing || isDestroyed) return@post
-            when (action) {
-                "new_task" -> { selectedTab = "planner"; planSubTab = 0; render(); taskDialog(null) }
-                "focus" -> { selectedTab = "focus"; focusSubTab = 0; render(); if (FocusSupport.isActive(this)) resumeFocusSession() else focusDurationDialog() }
+            if (action == "focus" && taskTitle.isNotBlank() && !FocusSupport.isActive(this)) {
+                startFocusTimerSeconds(25 * 60, taskId, taskTitle)
             }
+            v9ShortcutActionState.value = action
         }
     }
-
 
     override fun onStop() {
         super.onStop()
         if (securityEnabled()) {
             securityUnlockedThisForeground = false
             securityPromptShown = false
+            v9LockedState.value = true
         }
     }
 
@@ -637,6 +772,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     securityUnlockedThisForeground = true
                     securityPromptShown = false
+                    v9LockedState.value = false
                     render()
                 }
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -669,6 +805,7 @@ class MainActivity : AppCompatActivity() {
                 if (FeatureExtras.checkPin(this, input.text.toString())) {
                     securityUnlockedThisForeground = true
                     securityPromptShown = false
+                    v9LockedState.value = false
                     dialog.dismiss()
                     render()
                 } else input.error = "Incorrect PIN"

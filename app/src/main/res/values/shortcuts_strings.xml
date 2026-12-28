@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_new_task">New Task</string>
+    <string name="shortcut_new_expense">Log Expense</string>
+    <string name="shortcut_focus">Focus 25m</string>
+    <string name="shortcut_studio">Themes</string>
+</resources>
