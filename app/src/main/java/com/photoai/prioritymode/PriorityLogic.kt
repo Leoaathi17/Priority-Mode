@@ -418,6 +418,48 @@ object PriorityLogic {
     /** Picks dark or light ink automatically for maximum readability on any surface color. */
     fun readableOn(bgArgb: Int, darkInk: Int = 0xFF101827.toInt(), lightInk: Int = 0xFFF4F7FC.toInt()): Int =
         if (contrastRatio(darkInk, bgArgb) >= contrastRatio(lightInk, bgArgb)) darkInk else lightInk
+
+    /** Maps internal screen routes to one of the 5 clean bottom-navigation tabs. */
+    fun resolveBottomTab(internalTab: String): String = when (internalTab) {
+        "home" -> "home"
+        "planner", "calendar", "dates" -> "plan"
+        "apps" -> "apps"
+        "focus", "automation", "insights" -> "focus"
+        else -> "more"
+    }
+
+    /** Returns true only when alarms have not yet been synced for [todayIso]. */
+    fun shouldRescheduleDaily(lastRescheduleDay: String?, todayIso: String): Boolean =
+        lastRescheduleDay.isNullOrBlank() || lastRescheduleDay != todayIso
+
+    data class SearchEntry(
+        val id: String,
+        val kind: String,
+        val title: String,
+        val subtitle: String = ""
+    )
+
+    /** Fast deterministic ranking for unified global search across tasks, expenses, apps, and settings. */
+    fun rankSearchResults(query: String, items: List<SearchEntry>, limit: Int = 25): List<SearchEntry> {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) return emptyList()
+        return items.mapNotNull { item ->
+            val t = item.title.lowercase(Locale.US)
+            val s = item.subtitle.lowercase(Locale.US)
+            val k = item.kind.lowercase(Locale.US)
+            val score = when {
+                t == q -> 100
+                t.startsWith(q) -> 80
+                t.contains(q) -> 60
+                s.contains(q) -> 35
+                k.contains(q) -> 20
+                else -> 0
+            }
+            if (score > 0) score to item else null
+        }.sortedWith(compareByDescending<Pair<Int, SearchEntry>> { it.first }.thenBy { it.second.title.lowercase(Locale.US) })
+            .take(limit)
+            .map { it.second }
+    }
 }
 
 /**

@@ -1,0 +1,15 @@
+Priority Mode V8.0.0
+- Major speed overhaul targeting cold start (eliminated synchronous launchableApps(), WorkManager, and Scheduler work from onCreate() critical path; added async background loader, LruCache icon cache, and once-daily alarm reschedule guard).
+- Redesigned navigation from cramped 7-tab Unicode bar to a clean 5-tab vector bottom navigation bar (Home, Plan, Apps, Focus, More) with active pill highlight and fixed updateBottomNav() bug.
+- Added persistent top header with active screen title, Global Search (tasks, expenses, apps, notes, habits, shortcuts), Quick Capture (+) sheet, and Settings icon.
+- Added unified Global Search powered by deterministic ranking (PriorityLogic.rankSearchResults).
+- Added sleek Quick Capture bottom sheet (+ Task, Full Task, Log Expense ₹, Quick Note, Instant Focus 5m/15m/25m/45m).
+- Added segmented sub-tabs inside Plan (My Day | Calendar | Dates) and Focus (Timer | Stats | Modes).
+- Upgraded Focus tab with a live circular countdown ring (FocusRingView), 1-tap duration pills (5m/15m/25m/45m/Custom), inline +5 min / Stop controls, and 1-tap visual Mode cards with live ACTIVE badges.
+- Upgraded Home dashboard with active Focus mode badge, live inline Focus timer banner, inline Quick-Add task bar, 1-tap task CheckBox + Focus play button, habit check-off strip, and async Essentials Dock.
+- Added More hub with 2-column live-metric cards (Money ₹, Explore, Habits, Notes, Shopping, Assistant & AI, Backup, Settings).
+- Upgraded Money tab with compact 2x3 action grid and horizontal scrollable category filter chips (All, Food, Travel, Bills, Shopping, Other).
+- Added hairline card borders, surface2/border design tokens, crisp vector drawables (no emoji nav chrome), and live ON/OFF/CHECK status badges inside Settings.
+- Added 3 new JVM unit tests (13/13 total) in PriorityModeSmokeTest.kt covering 5-tab routing, daily alarm reschedule guard, and global search ranking.
+- Updated GitHub Actions CI to V8.0.0 and migrated actions/setup-java from v4 to v5.
+- Version: 8.0.0 (versionCode 800). Package ID preserved: com.photoai.prioritymode. Fully compatible with V1-V7 data & backups.

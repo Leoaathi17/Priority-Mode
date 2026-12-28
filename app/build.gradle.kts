@@ -11,8 +11,8 @@ android {
         applicationId = "com.photoai.prioritymode"
         minSdk = 23
         targetSdk = 36
-        versionCode = 700
-        versionName = "7.0.0"
+        versionCode = 800
+        versionName = "8.0.0"
     }
 
     signingConfigs {

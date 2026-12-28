@@ -28,7 +28,16 @@ import androidx.core.view.WindowInsetsCompat
 import kotlin.math.abs
 
 /** Colours for one look. */
-class Palette(val bg: Int, val card: Int, val text: Int, val sub: Int, val accent: Int, val warn: Int) {
+class Palette(
+    val bg: Int,
+    val card: Int,
+    val text: Int,
+    val sub: Int,
+    val accent: Int,
+    val warn: Int,
+    val border: Int = Color.argb(42, 255, 255, 255),
+    val surface2: Int = card
+) {
     /** High-contrast foreground colour for text placed on top of [accent] surfaces. */
     val onAccent: Int get() = PriorityLogic.readableOn(accent, bg, text)
 }
@@ -39,14 +48,30 @@ object Look {
     fun night(c: Context) =
         (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
-    /** Soft sage-teal on warm off-white by day, soft slate by night. Black/grey if power-saving look is on. */
-    // V7.0 visual direction: deep navy surfaces, soft white typography,
-    // and a restrained lime accent with high-contrast dark ink on lime controls.
+    /** Deep navy surfaces by default; pure OLED black when power-saving look is on. */
     fun p(c: Context): Palette = when {
         Store.bool(c, "saver", false) ->
-            Palette(h("#000000"), h("#101010"), h("#E0E0E0"), h("#858585"), h("#BDBDBD"), h("#BDBDBD"))
+            Palette(
+                bg = h("#000000"),
+                card = h("#0E0E0E"),
+                text = h("#E6E6E6"),
+                sub = h("#8A8A8A"),
+                accent = h("#C2C2C2"),
+                warn = h("#C2C2C2"),
+                border = h("#222222"),
+                surface2 = h("#181818")
+            )
         else ->
-            Palette(h("#101827"), h("#1B2A40"), h("#F4F7FC"), h("#A8B6C9"), h("#C9F29B"), h("#FF8B83"))
+            Palette(
+                bg = h("#0E1523"),
+                card = h("#182438"),
+                text = h("#F4F7FC"),
+                sub = h("#9FB0C7"),
+                accent = h("#C9F29B"),
+                warn = h("#FF8B83"),
+                border = h("#283A56"),
+                surface2 = h("#203049")
+            )
     }
 
     fun onAccent(c: Context): Int = p(c).onAccent
@@ -55,6 +80,79 @@ object Look {
 fun Context.dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
 fun rounded(color: Int, radius: Float) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
+
+fun roundedBordered(color: Int, radius: Float, strokeColor: Int, strokePx: Int = 1) = GradientDrawable().apply {
+    setColor(color)
+    cornerRadius = radius
+    if (strokePx > 0) setStroke(strokePx, strokeColor)
+}
+
+/** Crisp 44dp+ icon action button using an Android vector drawable. */
+fun Context.iconBtn(resId: Int, tint: Int, desc: String, sizeDp: Int = 22, onClick: () -> Unit): android.widget.ImageView =
+    android.widget.ImageView(this).apply {
+        setImageResource(resId)
+        setColorFilter(tint)
+        contentDescription = desc
+        scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+        val pad = dp(10)
+        setPadding(pad, pad, pad, pad)
+        minimumWidth = dp(44)
+        minimumHeight = dp(44)
+        isClickable = true
+        isFocusable = true
+        val out = android.util.TypedValue()
+        if (theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, out, true)) {
+            setBackgroundResource(out.resourceId)
+        }
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp + 20), dp(sizeDp + 20))
+        setOnClickListener { onClick() }
+    }
+
+/** Compact pill badge showing live state such as ON / OFF / 3 due. */
+fun Context.statusBadge(label: String, highlight: Boolean): TextView = TextView(this).apply {
+    val p = Look.p(context)
+    text = label
+    textSize = 10f
+    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    setPadding(dp(9), dp(3), dp(9), dp(3))
+    setTextColor(if (highlight) p.onAccent else p.sub)
+    background = roundedBordered(
+        if (highlight) p.accent else p.surface2,
+        dp(12).toFloat(),
+        if (highlight) p.accent else p.border,
+        dp(1)
+    )
+}
+
+/** Sleek horizontal segmented control used inside Plan, Focus, and Money screens. */
+fun Context.segmentedBar(options: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit): View {
+    val p = Look.p(this)
+    return LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(4), dp(4), dp(4), dp(4))
+        background = roundedBordered(p.card, dp(16).toFloat(), p.border, dp(1))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, dp(8), 0, dp(10)) }
+        options.forEachIndexed { i, label ->
+            val active = i == selectedIndex
+            val tab = TextView(context).apply {
+                text = label
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                typeface = Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (active) p.onAccent else p.sub)
+                background = if (active) rounded(p.accent, dp(12).toFloat()) else null
+                minimumHeight = dp(38)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { if (!active) onSelect(i) }
+            }
+            addView(tab, LinearLayout.LayoutParams(0, dp(38), 1f))
+        }
+    }
+}
 
 /** Bold text at 17-19sp is treated as a section heading and gets the accent colour. */
 fun Context.tv(s: String, size: Float = 16f, bold: Boolean = false, muted: Boolean = false) = TextView(this).apply {
@@ -71,27 +169,31 @@ fun Context.tv(s: String, size: Float = 16f, bold: Boolean = false, muted: Boole
     )
 }
 
-fun Context.btn(s: String, wide: Boolean = false, onClick: () -> Unit) =
+fun Context.btn(s: String, wide: Boolean = false, primary: Boolean = false, onClick: () -> Unit) =
     Button(this, null, android.R.attr.borderlessButtonStyle).apply {
         val p = Look.p(context)
         text = s
         isAllCaps = false
-        textSize = 14f
+        textSize = 13.5f
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setTextColor(p.accent)
-        background = rounded(p.card, dp(16).toFloat())
-        minHeight = dp(50)
-        elevation = dp(1).toFloat()
-        setPadding(dp(18), dp(10), dp(18), dp(10))
+        setTextColor(if (primary) p.onAccent else p.accent)
+        background = roundedBordered(
+            if (primary) p.accent else p.card,
+            dp(14).toFloat(),
+            if (primary) p.accent else p.border,
+            dp(1)
+        )
+        minHeight = dp(48)
+        setPadding(dp(16), dp(10), dp(16), dp(10))
         if (wide) layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, dp(6), 0, dp(6)) }
+        ).apply { setMargins(0, dp(5), 0, dp(5)) }
         setOnClickListener { onClick() }
     }
 
 fun Context.soft(e: EditText): EditText = e.apply {
     val p = Look.p(context)
-    background = rounded(p.card, dp(12).toFloat())
+    background = roundedBordered(p.surface2, dp(13).toFloat(), p.border, dp(1))
     setPadding(dp(14), dp(12), dp(14), dp(12))
     textSize = 15f
     typeface = Typeface.create("sans-serif", Typeface.NORMAL)
@@ -105,13 +207,14 @@ fun Context.row(vararg views: View) = LinearLayout(this).apply {
     views.forEach { addView(it) }
 }
 
-/** A row inside a rounded card with a little space around it. */
+/** A row inside a rounded bordered card with comfortable touch spacing. */
 fun Context.cardRow(vararg views: View) = row(*views).apply {
-    background = rounded(Look.p(context).card, dp(16).toFloat())
-    setPadding(dp(14), dp(8), dp(8), dp(8))
+    val p = Look.p(context)
+    background = roundedBordered(p.card, dp(16).toFloat(), p.border, dp(1))
+    setPadding(dp(14), dp(10), dp(10), dp(10))
     layoutParams = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-    ).apply { setMargins(0, dp(6), 0, dp(6)) }
+    ).apply { setMargins(0, dp(5), 0, dp(5)) }
 }
 
 /** A row you can swipe: right calls [onRight], left calls [onLeft]. Taps and buttons inside still work. */

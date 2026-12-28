@@ -1,4 +1,4 @@
-name: Priority Mode V7.0.0 Build
+name: Priority Mode V8.0.0 Build
 on:
   workflow_dispatch:
   push:
@@ -13,7 +13,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: priority-mode-v7.0.0-${{ github.ref }}
+  group: priority-mode-v8.0.0-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -69,8 +69,8 @@ jobs:
           echo "Project directory: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          grep -q 'versionCode = 700' "$PROJECT_DIR/app/build.gradle.kts"
-          grep -q 'versionName = "7.0.0"' "$PROJECT_DIR/app/build.gradle.kts"
+          grep -q 'versionCode = 800' "$PROJECT_DIR/app/build.gradle.kts"
+          grep -q 'versionName = "8.0.0"' "$PROJECT_DIR/app/build.gradle.kts"
           grep -q 'com.photoai.prioritymode' "$PROJECT_DIR/app/build.gradle.kts"
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
           test -f "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
@@ -109,12 +109,12 @@ jobs:
             export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/upload-key.jks"
             gradle --no-daemon -p "$PROJECT_DIR" clean :app:assembleRelease
             echo "apk_path=$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
-            echo "apk_name=PriorityMode-V7.0.0-release.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=PriorityMode-V8.0.0-release.apk" >> "$GITHUB_OUTPUT"
             echo "signing_mode=release" >> "$GITHUB_OUTPUT"
           else
             gradle --no-daemon -p "$PROJECT_DIR" clean :app:assembleDebug
             echo "apk_path=$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
-            echo "apk_name=PriorityMode-V7.0.0-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=PriorityMode-V8.0.0-debug.apk" >> "$GITHUB_OUTPUT"
             echo "signing_mode=debug" >> "$GITHUB_OUTPUT"
           fi
 
@@ -127,11 +127,11 @@ jobs:
           SIGNING_MODE="${{ steps.build_apk.outputs.signing_mode }}"
           test -s "$APK"
           mkdir -p release
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='com.photoai.prioritymode' versionCode='700' versionName='7.0.0'"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='com.photoai.prioritymode' versionCode='800' versionName='8.0.0'"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK" | tee release/APK_SIGNATURE_VERIFICATION.txt
           cp "$APK" "release/$APK_NAME"
-          cp "$PROJECT_DIR/CHANGELOG_V7.0.0.txt" release/
-          cp "$PROJECT_DIR/README_V7.0.0.md" release/
+          cp "$PROJECT_DIR/CHANGELOG_V8.0.0.txt" release/
+          cp "$PROJECT_DIR/README_V8.0.0.md" release/
           if [[ "$SIGNING_MODE" == "release" ]]; then
             echo 'Signed release APK built using repository upload keystore secrets.' > release/SIGNING_STATUS.txt
           else
@@ -141,7 +141,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Priority-Mode-V7.0.0-APK
+          name: Priority-Mode-V8.0.0-APK
           path: release/*
           if-no-files-found: error
           retention-days: 90
@@ -149,7 +149,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Priority-Mode-V7.0.0-Test-Report
+          name: Priority-Mode-V8.0.0-Test-Report
           path: ${{ env.PROJECT_DIR }}/app/build/reports/tests/testDebugUnitTest
           if-no-files-found: ignore
           retention-days: 30
@@ -157,10 +157,10 @@ jobs:
       - name: Publish GitHub prerelease
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v7.0.0
-          name: Priority Mode V7.0.0 — Full Upgrade & Smoke Tested Build
+          tag_name: v8.0.0
+          name: Priority Mode V8.0.0 — Fast Start, 5-Tab Navigation & Focus Ring
           target_commitish: ${{ github.sha }}
-          body_path: ${{ env.PROJECT_DIR }}/CHANGELOG_V7.0.0.txt
+          body_path: ${{ env.PROJECT_DIR }}/CHANGELOG_V8.0.0.txt
           files: release/*
           prerelease: true
           make_latest: false

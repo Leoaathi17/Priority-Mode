@@ -56,8 +56,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var results: LinearLayout
     private lateinit var searchField: EditText
     private lateinit var bottomNav: LinearLayout
+    private lateinit var topBarTitle: android.widget.TextView
     private var selectedTab: String = "home"
-    private val allApps by lazy { launchableApps() }
+    private var planSubTab = 0
+    private var focusSubTab = 0
+    private var expenseCatFilter = ""
+    @Volatile private var appsLoaded = false
+    @Volatile private var allAppsCache: List<AppEntry> = emptyList()
+    private val allApps: List<AppEntry>
+        get() {
+            if (!appsLoaded) {
+                allAppsCache = launchableApps()
+                appsLoaded = true
+            }
+            return allAppsCache
+        }
+    private val appIconCache = android.util.LruCache<String, android.graphics.drawable.Drawable>(80)
+    private var liveHomeTimerView: android.widget.TextView? = null
+    private var liveFocusRing: FocusRingView? = null
+    private var inlineFocusTick: Runnable? = null
     private var showDone = false
     private var showBin = false
     private var showDates = false
@@ -86,6 +103,169 @@ class MainActivity : AppCompatActivity() {
     private val focusHandler = Handler(Looper.getMainLooper())
     private var focusRunnable: Runnable? = null
 
+    private fun cachedAppIcon(pkg: String): android.graphics.drawable.Drawable? {
+        synchronized(appIconCache) {
+            appIconCache.get(pkg)?.let { return it }
+        }
+        return try {
+            val d = packageManager.getApplicationIcon(pkg)
+            synchronized(appIconCache) { appIconCache.put(pkg, d) }
+            d
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun updateTopBarTitle() {
+        if (!::topBarTitle.isInitialized) return
+        topBarTitle.text = when (selectedTab) {
+            "home" -> "Priority Mode"
+            "planner", "calendar", "dates" -> "Plan"
+            "apps" -> "Apps"
+            "focus", "automation", "insights" -> "Focus"
+            "expenses" -> "Money"
+            "discover" -> "Explore"
+            "settings" -> "Settings"
+            "more" -> "More"
+            else -> "Priority Mode"
+        }
+    }
+
+    private fun scheduleInlineFocusTicker() {
+        inlineFocusTick?.let { focusHandler.removeCallbacks(it) }
+        val tick = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed) return
+                val homeTv = liveHomeTimerView
+                val ring = liveFocusRing
+                if (homeTv == null && ring == null) return
+                if (!FocusSupport.isActive(this@MainActivity)) {
+                    FocusSupport.settleIfExpired(this@MainActivity)
+                    PriorityWidgetProvider.refresh(this@MainActivity)
+                    render()
+                    return
+                }
+                val remain = FocusSupport.remainingSeconds(this@MainActivity)
+                val formatted = String.format(Locale.US, "%02d:%02d", remain / 60, remain % 60)
+                homeTv?.text = formatted
+                if (ring != null) {
+                    val dur = FocusSupport.prefs(this@MainActivity).getLong("duration_seconds", 1L).coerceAtLeast(1L)
+                    ring.progressFraction = (remain.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    ring.centerText = formatted
+                }
+                focusHandler.postDelayed(this, 1000L)
+            }
+        }
+        inlineFocusTick = tick
+        focusHandler.postDelayed(tick, 1000L)
+    }
+
+    private fun globalSearchDialog() {
+        val pal = Look.p(this)
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val input = EditText(this).apply {
+            hint = "Search tasks, expenses, apps, notes, settings…"
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine()
+        }.also { soft(it) }
+        val listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        body.addView(input)
+        body.addView(listBox)
+
+        val entries = mutableListOf<PriorityLogic.SearchEntry>()
+        val taskMap = mutableMapOf<String, Task>()
+        Store.tasks(this).filter { it.deletedAt == 0L }.forEach { t ->
+            val id = "task:${t.id}"
+            taskMap[id] = t
+            entries.add(PriorityLogic.SearchEntry(id, "Task", t.title, listOf(t.category, if (t.done) "completed" else "pending").filter { it.isNotBlank() }.joinToString(" · ")))
+        }
+        val expRows = expenseRows()
+        val expIndexMap = mutableMapOf<String, Int>()
+        for (i in 0 until expRows.length()) {
+            val o = expRows.optJSONObject(i) ?: continue
+            val id = "exp:$i"
+            expIndexMap[id] = i
+            entries.add(PriorityLogic.SearchEntry(id, "Expense", o.optString("title", "Expense"), "₹${money(o.optDouble("amount", 0.0))} · ${o.optString("category", "Other")}"))
+        }
+        val appMap = mutableMapOf<String, AppEntry>()
+        if (appsLoaded) {
+            val hidden = V2Store.hidden(this)
+            allAppsCache.filter { it.pkg !in hidden }.forEach { a ->
+                val id = "app:${a.pkg}"
+                appMap[id] = a
+                entries.add(PriorityLogic.SearchEntry(id, "App", a.label, a.pkg))
+            }
+        }
+        V2Store.list(this, "notes").forEachIndexed { idx, n ->
+            entries.add(PriorityLogic.SearchEntry("note:$idx", "Note", n.take(60), "Quick note"))
+        }
+        V2Store.list(this, "habits").forEachIndexed { idx, h ->
+            entries.add(PriorityLogic.SearchEntry("habit:$idx", "Habit", h, "Daily habit"))
+        }
+        val settingTargets = listOf(
+            "Settings" to { selectedTab = "settings"; render() },
+            "Focus timer" to { selectedTab = "focus"; focusSubTab = 0; render() },
+            "Focus modes" to { selectedTab = "focus"; focusSubTab = 2; render() },
+            "Money & budgets" to { selectedTab = "expenses"; render() },
+            "Calendar" to { selectedTab = "calendar"; planSubTab = 1; render() },
+            "Important dates" to { selectedTab = "dates"; planSubTab = 2; render() },
+            "Explore hobbies" to { selectedTab = "discover"; render() },
+            "Export backup" to { backupExport() },
+            "Assistant & AI" to { V3Hub.show(this) }
+        )
+        val settingActionMap = mutableMapOf<String, () -> Unit>()
+        settingTargets.forEachIndexed { idx, (label, fn) ->
+            val id = "set:$idx"
+            settingActionMap[id] = fn
+            entries.add(PriorityLogic.SearchEntry(id, "Shortcut", label, "Jump directly"))
+        }
+
+        var sheetRef: AlertDialog? = null
+        fun populate(q: String) {
+            listBox.removeAllViews()
+            val hits = if (q.isBlank()) entries.filter { it.kind == "Shortcut" }.take(8)
+            else PriorityLogic.rankSearchResults(q, entries, 20)
+            if (hits.isEmpty()) {
+                listBox.addView(tv("No matches for \"$q\"", 13f, muted = true).apply { setPadding(dp(4), dp(8), 0, dp(8)) })
+                return
+            }
+            hits.forEach { hit ->
+                val rowView = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = roundedBordered(pal.surface2, dp(13).toFloat(), pal.border, dp(1))
+                    isClickable = true; isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+                }
+                val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                info.addView(tv(hit.title, 14f, true))
+                if (hit.subtitle.isNotBlank()) info.addView(tv(hit.subtitle, 11f, muted = true))
+                rowView.addView(info.weighted())
+                rowView.addView(statusBadge(hit.kind.uppercase(Locale.US), hit.kind == "Task" || hit.kind == "Shortcut"))
+                rowView.setOnClickListener {
+                    sheetRef?.dismiss()
+                    when {
+                        hit.id.startsWith("task:") -> taskMap[hit.id]?.let { taskDialog(it) }
+                        hit.id.startsWith("exp:") -> expIndexMap[hit.id]?.let { MoneySupport.editExpenseDialog(this, it) { render() } }
+                        hit.id.startsWith("app:") -> appMap[hit.id]?.let { launchApp(it) }
+                        hit.id.startsWith("note:") -> manageList("notes", "Quick notes")
+                        hit.id.startsWith("habit:") -> manageHabits()
+                        hit.id.startsWith("set:") -> settingActionMap[hit.id]?.invoke()
+                    }
+                }
+                listBox.addView(rowView)
+            }
+        }
+        populate("")
+        input.doAfterTextChanged { populate(it?.toString().orEmpty()) }
+        sheetRef = AppDialogs.showBottomSheet(this, "Global Search", body)
+        input.requestFocus()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(androidx.appcompat.R.style.Theme_AppCompat_NoActionBar)
         super.onCreate(savedInstanceState)
@@ -103,23 +283,21 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        val pal = Look.p(this)
         val shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(26))
+            setPadding(dp(16), dp(8), dp(16), dp(24))
         }
         content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
 
         searchField = EditText(this).apply {
-            hint = "Search apps"
+            hint = "Search selected apps"
             inputType = InputType.TYPE_CLASS_TEXT
             setSingleLine()
         }.also { soft(it) }
         searchField.doAfterTextChanged { showSearch(it?.toString().orEmpty().trim()) }
-        searchField.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
-            bottomMargin = dp(14)
-        }
         page.addView(results)
         page.addView(content)
         val scroll = ScrollView(this).apply {
@@ -128,33 +306,49 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         val nav = buildBottomNav()
-        // Settings lives in a persistent top-right overflow action, not in bottom navigation.
+
+        // Persistent V8.0.0 header: app/screen title on left, Search / Quick-Add (+) / Settings icons on right.
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(2), dp(14), dp(2))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42))
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
         }
-        val overflow = tv("⋮", 27f, true).apply {
-            gravity = android.view.Gravity.CENTER
-            contentDescription = "Open settings"
-            minWidth = dp(44)
-            minHeight = dp(40)
-            setPadding(dp(8), 0, dp(8), 0)
-            setTextColor(Look.p(this@MainActivity).text)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { selectedTab = "settings"; render() }
+        topBarTitle = tv("Priority Mode", 18f, true).apply {
+            setTextColor(pal.text)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        topBar.addView(overflow)
+        val searchBtn = iconBtn(R.drawable.ic_action_search, pal.text, "Global search") {
+            globalSearchDialog()
+        }
+        val addBtn = iconBtn(R.drawable.ic_action_add, pal.onAccent, "Quick capture") {
+            AppDialogs.showQuickCapture(
+                this,
+                onQuickTask = { raw -> createQuickTaskFromText(raw) },
+                onOpenTaskEditor = { taskDialog(null) },
+                onAddExpense = { addExpenseDialog() },
+                onStartFocus = { sec -> selectedTab = "focus"; focusSubTab = 0; startFocusTimerSeconds(sec) },
+                onAddNote = { manageList("notes", "Quick notes") }
+            )
+        }.apply {
+            background = rounded(pal.accent, dp(20).toFloat())
+        }
+        val settingsBtn = iconBtn(R.drawable.ic_action_settings, pal.text, "Open settings") {
+            selectedTab = "settings"
+            render()
+        }
+        topBar.addView(topBarTitle)
+        topBar.addView(searchBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) })
+        topBar.addView(addBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) })
+        topBar.addView(settingsBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+
         shell.addView(topBar)
         shell.addView(scroll)
-        searchField.background = rounded(Look.p(this).card, dp(24).toFloat())
-        searchField.setPadding(dp(18), dp(8), dp(18), dp(8))
-        searchField.hint = "Tap to search apps"
+        searchField.background = roundedBordered(pal.card, dp(20).toFloat(), pal.border, dp(1))
+        searchField.setPadding(dp(16), dp(8), dp(16), dp(8))
         searchField.visibility = View.GONE
-        shell.addView(searchField, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply {
-            setMargins(dp(14), dp(4), dp(14), dp(2))
+        shell.addView(searchField, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
+            setMargins(dp(12), dp(4), dp(12), dp(2))
         })
         shell.addView(nav)
         setContentView(shell)
@@ -165,21 +359,42 @@ class MainActivity : AppCompatActivity() {
         }
         if (securityEnabled()) { securityUnlockedThisForeground = false; showAppUnlock() }
 
-        V2Store.autoCarry(this)
-        // hourly "pending work" nudge + alarms + bedtime watcher (guarded so startup never crashes)
-        try {
-            WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-                "reminders", ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<ReminderWorker>(1, TimeUnit.HOURS).build()
-            )
-        } catch (e: Exception) { android.util.Log.e("PriorityMode", "WorkManager failed", e) }
-        try { Scheduler.rescheduleAll(this) } catch (e: Exception) { android.util.Log.e("PriorityMode", "Alarms failed", e) }
-        try { BedtimeService.start(this) } catch (e: Exception) { android.util.Log.e("PriorityMode", "Service failed", e) }
-        try { if (Store.bool(this, "floating", false) && Settings.canDrawOverlays(this)) FloatingService.start(this) }
-        catch (e: Exception) { android.util.Log.e("PriorityMode", "Floating failed", e) }
+        // Render first frame immediately; defer app scanning, icon caching & background sync off cold-start critical path.
+        window.decorView.post {
+            Thread({
+                val loaded = try { launchableApps() } catch (_: Exception) { emptyList() }
+                val essentialPkgs = getSharedPreferences("pm_home_essentials", MODE_PRIVATE)
+                    .getStringSet("packages", emptySet()) ?: emptySet()
+                loaded.filter { it.pkg in essentialPkgs }.take(10).forEach { cachedAppIcon(it.pkg) }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        allAppsCache = loaded
+                        appsLoaded = true
+                        if (selectedTab == "home" || selectedTab == "apps") render()
+                    }
+                }
 
-        // Permission onboarding starts only when the user explicitly enters Priority Mode.
-        // Existing installations retain their current permission and data state.
+                try {
+                    WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(
+                        "reminders", ExistingPeriodicWorkPolicy.KEEP,
+                        PeriodicWorkRequestBuilder<ReminderWorker>(1, TimeUnit.HOURS).build()
+                    )
+                } catch (e: Exception) { android.util.Log.e("PriorityMode", "WorkManager failed", e) }
+
+                val metaPrefs = getSharedPreferences("pm_v8_meta", MODE_PRIVATE)
+                val today = Store.today()
+                if (PriorityLogic.shouldRescheduleDaily(metaPrefs.getString("last_reschedule_day", ""), today)) {
+                    try {
+                        Scheduler.rescheduleAll(applicationContext)
+                        metaPrefs.edit().putString("last_reschedule_day", today).apply()
+                    } catch (e: Exception) { android.util.Log.e("PriorityMode", "Alarms failed", e) }
+                }
+                try { BedtimeService.start(applicationContext) } catch (e: Exception) { android.util.Log.e("PriorityMode", "Service failed", e) }
+                try { if (Store.bool(applicationContext, "floating", false) && Settings.canDrawOverlays(applicationContext)) FloatingService.start(applicationContext) }
+                catch (e: Exception) { android.util.Log.e("PriorityMode", "Floating failed", e) }
+            }, "pm-cold-start").start()
+        }
+
         if (Store.bool(this, "activation_in_progress", false) && isPriorityHomeRoleHeld()) {
             finishPriorityModeActivation()
         }
@@ -192,8 +407,8 @@ class MainActivity : AppCompatActivity() {
         handler.post {
             if (isFinishing || isDestroyed) return@post
             when (action) {
-                "new_task" -> { selectedTab = "planner"; render(); taskDialog(null) }
-                "focus" -> { selectedTab = "focus"; render(); if (FocusSupport.isActive(this)) resumeFocusSession() else focusDurationDialog() }
+                "new_task" -> { selectedTab = "planner"; planSubTab = 0; render(); taskDialog(null) }
+                "focus" -> { selectedTab = "focus"; focusSubTab = 0; render(); if (FocusSupport.isActive(this)) resumeFocusSession() else focusDurationDialog() }
             }
         }
     }
@@ -452,42 +667,146 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildBottomNav(): View {
-        // Single-row seven-destination navigation matching the approved V6 reference.
+        val pal = Look.p(this)
         val tabs = listOf(
-            "home" to "⌂\nDashboard", "apps" to "▦\nApps", "planner" to "✓\nMy Day",
-            "calendar" to "▦\nCalendar", "focus" to "◉\nFocus", "expenses" to "₹\nMoney", "discover" to "✦\nExplore"
+            Triple("home", "Home", R.drawable.ic_nav_home),
+            Triple("plan", "Plan", R.drawable.ic_nav_plan),
+            Triple("apps", "Apps", R.drawable.ic_nav_apps),
+            Triple("focus", "Focus", R.drawable.ic_nav_focus),
+            Triple("more", "More", R.drawable.ic_nav_more)
         )
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER
-            setPadding(dp(3), dp(5), dp(3), dp(5))
-            background = rounded(Look.p(this@MainActivity).card, dp(22).toFloat())
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = roundedBordered(pal.card, dp(24).toFloat(), pal.border, dp(1))
         }
-        tabs.forEach { (key,label) ->
-            val item=tv(label,8.5f,true).apply {
-                tag=key; gravity=android.view.Gravity.CENTER; maxLines=2; includeFontPadding=false
-                setTextColor(if(key==selectedTab)Look.p(this@MainActivity).accent else Look.p(this@MainActivity).sub)
-                setPadding(dp(1),dp(3),dp(1),dp(3)); contentDescription=key.replaceFirstChar{it.uppercase()}+" tab"
-                layoutParams=LinearLayout.LayoutParams(0,dp(52),1f)
-                isClickable=true; isFocusable=true
-                setOnClickListener { selectedTab=key; updateBottomNav(); if(::searchField.isInitialized && searchField.text.isNotEmpty()) searchField.text.clear(); render() }
+        tabs.forEach { (navKey, label, iconRes) ->
+            val item = LinearLayout(this).apply {
+                tag = navKey
+                orientation = LinearLayout.VERTICAL
+                gravity = android.view.Gravity.CENTER
+                setPadding(dp(4), dp(7), dp(4), dp(7))
+                isClickable = true
+                isFocusable = true
+                contentDescription = "$label tab"
+                layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f)
+                setOnClickListener {
+                    selectedTab = when (navKey) {
+                        "plan" -> when (planSubTab) { 1 -> "calendar"; 2 -> "dates"; else -> "planner" }
+                        else -> navKey
+                    }
+                    if (::searchField.isInitialized && searchField.text.isNotEmpty()) searchField.text.clear()
+                    render()
+                }
             }
+            val icon = ImageView(this).apply {
+                tag = "icon"
+                setImageResource(iconRes)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = null
+            }
+            val txt = tv(label, 10f, true).apply {
+                tag = "label"
+                gravity = android.view.Gravity.CENTER
+                maxLines = 1
+                includeFontPadding = false
+                setPadding(0, dp(3), 0, 0)
+            }
+            item.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)))
+            item.addView(txt)
             container.addView(item)
         }
-        bottomNav=container
-        return container.apply { layoutParams=LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(7),dp(5),dp(7),dp(7)) } }
+        bottomNav = container
+        updateBottomNav()
+        return container.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(10), dp(4), dp(10), dp(8)) }
+        }
     }
 
     private fun updateBottomNav() {
         if (!::bottomNav.isInitialized) return
+        val pal = Look.p(this)
+        val activeNav = PriorityLogic.resolveBottomTab(selectedTab)
         bottomNav.visibility = View.VISIBLE
-        for (r in 0 until bottomNav.childCount) {
-            val row = bottomNav.getChildAt(r) as? LinearLayout ?: continue
-            for (i in 0 until row.childCount) {
-                val item = row.getChildAt(i) as? android.widget.TextView ?: continue
-                val key = item.tag as? String ?: continue
-                item.setTextColor(if (key == selectedTab) Look.p(this).accent else Look.p(this).sub)
+        for (i in 0 until bottomNav.childCount) {
+            val item = bottomNav.getChildAt(i) as? LinearLayout ?: continue
+            val key = item.tag as? String ?: continue
+            val active = key == activeNav
+            item.background = if (active) rounded(pal.surface2, dp(18).toFloat()) else null
+            val icon = item.findViewWithTag<ImageView>("icon")
+            val lbl = item.findViewWithTag<android.widget.TextView>("label")
+            val tint = if (active) pal.accent else pal.sub
+            icon?.setColorFilter(tint)
+            lbl?.setTextColor(tint)
+        }
+    }
+
+    private fun renderMoreHub() {
+        val pal = Look.p(this)
+        content.addView(tv("WORKSPACE", 11f, true, true))
+        content.addView(tv("More", 30f, true))
+        content.addView(tv("Money, routines, tools and preferences in one place.", 14f, muted = true).apply {
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val monthSpend = PriorityLogic.summarizeExpenses(expenseRows()).monthTotal
+        val habitsCount = V2Store.list(this, "habits").size
+        val notesCount = V2Store.list(this, "notes").size
+        val shopCount = V2Store.list(this, "shopping").size
+        val cards = listOf(
+            Triple("Money", "₹${money(monthSpend)} this month", "expenses"),
+            Triple("Explore", "Hobbies & breaks", "discover"),
+            Triple("Habits", "$habitsCount tracked", "action_habits"),
+            Triple("Notes", "$notesCount saved", "action_notes"),
+            Triple("Shopping", "$shopCount items", "action_shopping"),
+            Triple("Assistant & AI", "Smart insights", "action_v3hub"),
+            Triple("Backup", "Encrypted export", "action_backup"),
+            Triple("Settings", "Preferences & locks", "settings")
+        )
+        cards.chunked(2).forEach { pair ->
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
             }
+            pair.forEachIndexed { idx, (title, sub, target) ->
+                val tile = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = roundedBordered(pal.card, dp(18).toFloat(), pal.border, dp(1))
+                    setPadding(dp(16), dp(16), dp(14), dp(16))
+                    isClickable = true; isFocusable = true
+                    addView(tv(title, 16f, true))
+                    addView(tv(sub, 12f, muted = true).apply { setPadding(0, dp(4), 0, 0) })
+                    setOnClickListener {
+                        when (target) {
+                            "action_habits" -> manageHabits()
+                            "action_notes" -> manageList("notes", "Quick notes")
+                            "action_shopping" -> manageList("shopping", "Shopping list")
+                            "action_v3hub" -> V3Hub.show(this@MainActivity)
+                            "action_backup" -> backupExport()
+                            else -> { selectedTab = target; render() }
+                        }
+                    }
+                }
+                r.addView(tile, LinearLayout.LayoutParams(0, dp(90), 1f).apply {
+                    if (idx > 0) marginStart = dp(8)
+                })
+            }
+            content.addView(r)
+        }
+    }
+
+    private fun renderDatesTab() {
+        val dates = Store.dates(this).sortedBy { it.date }
+        content.addView(btn("+  Add important date", true) { dateDialog() })
+        content.addView(tv("UPCOMING & SAVED DATES · ${dates.size}", 11f, true, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        if (dates.isEmpty()) {
+            content.addView(tv("No important dates saved yet. Add birthdays, bills, renewals or deadlines.", 14f, muted = true))
+        } else {
+            dates.forEach { content.addView(dateRow(it)) }
         }
     }
 
@@ -495,8 +814,11 @@ class MainActivity : AppCompatActivity() {
     private fun render() {
         Store.purge(this)
         V2Store.autoCarry(this)
+        liveHomeTimerView = null
+        liveFocusRing = null
         content.removeAllViews()
         updateBottomNav()
+        updateTopBarTitle()
         results.visibility = View.GONE
         content.visibility = View.VISIBLE
         // App search belongs only to the Apps drawer, never to the other destinations.
@@ -508,11 +830,34 @@ class MainActivity : AppCompatActivity() {
         val dateLine = DateFormat.format("EEEE, d MMMM", System.currentTimeMillis())
 
         when (selectedTab) {
-            "calendar" -> { renderCalendar(); return }
+            "calendar" -> {
+                planSubTab = 1
+                content.addView(segmentedBar(listOf("My Day", "Calendar", "Dates"), planSubTab) { idx ->
+                    planSubTab = idx
+                    selectedTab = when (idx) { 1 -> "calendar"; 2 -> "dates"; else -> "planner" }
+                    render()
+                })
+                renderCalendar(); return
+            }
+            "dates" -> {
+                planSubTab = 2
+                content.addView(tv("YOUR DAILY PLAN", 11f, true, true))
+                content.addView(tv("Important Dates", 30f, true))
+                content.addView(segmentedBar(listOf("My Day", "Calendar", "Dates"), planSubTab) { idx ->
+                    planSubTab = idx
+                    selectedTab = when (idx) { 1 -> "calendar"; 2 -> "dates"; else -> "planner" }
+                    render()
+                })
+                renderDatesTab(); return
+            }
+            "more" -> { renderMoreHub(); return }
             "expenses" -> { renderExpenses(); return }
-            "insights" -> { selectedTab = "focus"; renderFocusDashboard(); return }
+            "insights" -> { selectedTab = "focus"; focusSubTab = 1; renderFocusDashboard(); return }
             "discover" -> { renderDiscover(); return }
-            "focus", "automation" -> { renderFocusDashboard(); return }
+            "focus", "automation" -> {
+                if (selectedTab == "automation") focusSubTab = 2
+                renderFocusDashboard(); return
+            }
             "automation_legacy" -> {
                 content.addView(tv("INTENTIONAL ROUTINES", 11f, true, true))
                 content.addView(tv("Focus & automation", 28f, true))
@@ -530,11 +875,15 @@ class MainActivity : AppCompatActivity() {
                 content.addView(tv("YOUR SPACE", 11f, true, true))
                 content.addView(tv("Apps", 30f, true))
                 content.addView(tv("Your selected apps, favourites and useful categories in one place.", 14f, muted = true))
-                content.addView(btn("＋  Choose apps for your Apps drawer", true) { chooseAppsDialog() })
-                content.addView(btn("⚙  Arrange selected apps · categories · layout", false) { appLayoutDialog() })
+                content.addView(btn("+  Choose apps for your Apps drawer", true) { chooseAppsDialog() })
+                content.addView(btn("Arrange selected apps · categories · layout", false) { appLayoutDialog() })
+                if (!appsLoaded) {
+                    content.addView(tv("Loading your apps…", 14f, muted = true).apply { setPadding(0, dp(18), 0, 0) })
+                    return
+                }
                 val selected = Store.apps(this)
                 val hidden = V2Store.hidden(this)
-                val selectedOnly = sortApps(allApps.filter { it.pkg in selected && it.pkg !in hidden })
+                val selectedOnly = sortApps(allAppsCache.filter { it.pkg in selected && it.pkg !in hidden })
                 content.addView(tv("YOUR SELECTED APPS · ${selectedOnly.size}", 11f, true, true).apply { setPadding(0, dp(18), 0, dp(6)) })
                 if (selectedOnly.isEmpty()) {
                     content.addView(tv("Your space is intentionally empty. Choose only the apps you need for work, communication, navigation and everyday essentials.", 14f, muted = true))
@@ -554,50 +903,85 @@ class MainActivity : AppCompatActivity() {
                 content.addView(tv("PREFERENCES", 11f, true, true))
                 content.addView(tv("Settings", 30f, true))
                 content.addView(tv("Make Priority Mode work the way you do.", 14f, muted = true))
-                settingsGroup("Launcher mode & power", listOf(
-                    (if (isPriorityHomeRoleHeld()) "Priority Mode is your Home launcher · Manage / exit" else "Enter Priority Mode · Make it your Home launcher") to { launcherModeDialog() },
-                    "Phone Battery Saver settings" to { openBatterySaverSettings() },
-                    (if (Store.bool(this, "saver", false)) "Turn off Priority Mode power-saving appearance" else "Turn on Priority Mode power-saving appearance") to { Store.setBool(this, "saver", !Store.bool(this, "saver", false)); recreate() },
-                    "Do Not Disturb settings" to { openDndSettings() }
-                ))
+                val saverOn = Store.bool(this, "saver", false)
+                val lockOn = securityEnabled()
+                val pauseOn = V2Store.bool(this, "launch_pause_enabled", false)
+                val floatOn = Store.bool(this, "floating", false)
+                val quietOverride = Store.bool(this, "quiet_high_override", false)
+                val usageOk = hasUsageAccess()
+                val homeHeld = isPriorityHomeRoleHeld()
+                settingsGroup(
+                    "Launcher mode & power",
+                    listOf(
+                        (if (homeHeld) "Priority Mode is your Home launcher" else "Enter Priority Mode · Home launcher") to { launcherModeDialog() },
+                        "Phone Battery Saver settings" to { openBatterySaverSettings() },
+                        "Power-saving appearance" to { Store.setBool(this, "saver", !saverOn); recreate() },
+                        "Do Not Disturb settings" to { openDndSettings() }
+                    ),
+                    badges = mapOf(
+                        (if (homeHeld) "Priority Mode is your Home launcher" else "Enter Priority Mode · Home launcher") to (if (homeHeld) "ON" to true else "OFF" to false),
+                        "Power-saving appearance" to (if (saverOn) "ON" to true else "OFF" to false)
+                    )
+                )
                 settingsGroup("Personalise", listOf(
                     "Appearance & power saving" to { appearanceSettingsDialog() },
                     "Bedtime window & wake-up" to { bedtimeSettingsDialog() },
                     "Quiet hours & reminder sound" to { reminderSettingsDialog() }
+                ), badges = mapOf(
+                    "Quiet hours & reminder sound" to (if (quietOverride) "HI OVERRIDE" to true else "STD" to false)
                 ))
-                settingsGroup("Focus & privacy", listOf(
-                    "Focus modes & schedules" to { focusModesDialog() },
-                    "Intelligent launcher profiles" to { launcherProfilesDialog() },
-                    "Automation rules & quick actions" to { automationDialog() },
-                    "Distraction controls & mindful pause" to { distractionControlsDialog() },
-                    "App security · Fingerprint & PIN" to { appSecuritySettings() },
-                    "Security PIN" to { changePin() },
-                    "Protect apps with PIN" to { protectAppsDialog() },
-                    "Daily app usage limits" to { usageLimitsDialog() },
-                    "App layout & accessibility" to { appLayoutDialog() },
-                    "Permissions & POCO/HyperOS reliability" to { permissionsDialog() }
-                ))
+                settingsGroup(
+                    "Focus & privacy",
+                    listOf(
+                        "Focus modes & schedules" to { focusModesDialog() },
+                        "Intelligent launcher profiles" to { launcherProfilesDialog() },
+                        "Automation rules & quick actions" to { automationDialog() },
+                        "Distraction controls & mindful pause" to { distractionControlsDialog() },
+                        "App security · Fingerprint & PIN" to { appSecuritySettings() },
+                        "Security PIN" to { changePin() },
+                        "Protect apps with PIN" to { protectAppsDialog() },
+                        "Daily app usage limits" to { usageLimitsDialog() },
+                        "App layout & accessibility" to { appLayoutDialog() },
+                        "Permissions & POCO/HyperOS reliability" to { permissionsDialog() }
+                    ),
+                    badges = mapOf(
+                        "Distraction controls & mindful pause" to (if (pauseOn) "5s ON" to true else "OFF" to false),
+                        "App security · Fingerprint & PIN" to (if (lockOn) "ON" to true else "OFF" to false),
+                        "Permissions & POCO/HyperOS reliability" to (if (usageOk) "OK" to true else "CHECK" to false)
+                    )
+                )
                 settingsGroup("Assistant & tools", listOf(
                     "Planning assistant, AI & data health" to { V3Hub.show(this) }
                 ))
-                settingsGroup("Data & tools", listOf(
-                    "Money budgets & recurring bills" to { MoneySupport.manageBudgetsDialog(this) { render() } },
-                    "Export encrypted backup" to { backupExport() },
-                    "Restore backup" to { backupImport() },
-                    "Export expenses as CSV" to { exportExpensesCsv() },
-                    "Missed reminders" to { showMissedReminders() },
-                    "Floating task window" to { toggleFloating(!Store.bool(this, "floating", false)) },
-                    "Refresh home-screen widget" to { PriorityWidgetProvider.refresh(this); Toast.makeText(this, "Widget refreshed", Toast.LENGTH_SHORT).show() },
-                    "Export plain-text daily plan" to { sharePlan() },
-                    "Manage notes, habits & shopping list" to { personalToolsDialog() }
-                ))
-                content.addView(btn("⚙  Advanced settings", true) { advancedSettingsDialog() })
+                settingsGroup(
+                    "Data & tools",
+                    listOf(
+                        "Money budgets & recurring bills" to { MoneySupport.manageBudgetsDialog(this) { render() } },
+                        "Export encrypted backup" to { backupExport() },
+                        "Restore backup" to { backupImport() },
+                        "Export expenses as CSV" to { exportExpensesCsv() },
+                        "Missed reminders" to { showMissedReminders() },
+                        "Floating task window" to { toggleFloating(!floatOn) },
+                        "Refresh home-screen widget" to { PriorityWidgetProvider.refresh(this); Toast.makeText(this, "Widget refreshed", Toast.LENGTH_SHORT).show() },
+                        "Export plain-text daily plan" to { sharePlan() },
+                        "Manage notes, habits & shopping list" to { personalToolsDialog() }
+                    ),
+                    badges = mapOf(
+                        "Floating task window" to (if (floatOn) "ON" to true else "OFF" to false)
+                    )
+                )
+                content.addView(btn("Advanced settings", true) { advancedSettingsDialog() })
                 return
             }
             "planner" -> {
+                planSubTab = 0
                 content.addView(tv("YOUR DAILY PLAN", 11f, true, true))
                 content.addView(tv("My Day", 30f, true))
-                content.addView(tv("Keep tasks, dates and routines in one place.", 14f, muted = true))
+                content.addView(segmentedBar(listOf("My Day", "Calendar", "Dates"), planSubTab) { idx ->
+                    planSubTab = idx
+                    selectedTab = when (idx) { 1 -> "calendar"; 2 -> "dates"; else -> "planner" }
+                    render()
+                })
             }
             else -> {
                 renderReferenceLauncherHome(dateLine.toString(), hello)
@@ -747,30 +1131,36 @@ class MainActivity : AppCompatActivity() {
 
     private fun quickAddTask() {
         askText("Quick add task", "e.g. Call Raj tomorrow 5pm #work !high 15m") { raw ->
-            val p = PriorityLogic.parseQuickAdd(raw)
-            if (p.category.isNotBlank()) Store.addCategory(this, p.category)
-            val task = Task(
-                id = System.currentTimeMillis(),
-                title = p.title,
-                priority = p.priority,
-                due = p.dueMillis,
-                planDay = p.planDay,
-                category = p.category,
-                estimate = p.estimateMinutes
-            )
-            val list = Store.tasks(this)
-            list.add(task)
-            Store.save(this, list)
-            Scheduler.schedule(this, task)
-            val meta = listOfNotNull(
-                if (p.hasDate) "scheduled" else null,
-                if (p.category.isNotBlank()) "#${p.category}" else null,
-                if (p.estimateMinutes > 0) "${p.estimateMinutes}m" else null,
-                if (p.priority == 2) "High" else null
-            ).joinToString(" · ")
-            Toast.makeText(this, if (meta.isNotBlank()) "Added ($meta)" else "Task added", Toast.LENGTH_SHORT).show()
-            render()
+            createQuickTaskFromText(raw)
         }
+    }
+
+    private fun createQuickTaskFromText(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        val p = PriorityLogic.parseQuickAdd(trimmed)
+        if (p.category.isNotBlank()) Store.addCategory(this, p.category)
+        val task = Task(
+            id = System.currentTimeMillis(),
+            title = p.title,
+            priority = p.priority,
+            due = p.dueMillis,
+            planDay = p.planDay,
+            category = p.category,
+            estimate = p.estimateMinutes
+        )
+        val list = Store.tasks(this)
+        list.add(task)
+        Store.save(this, list)
+        Scheduler.schedule(this, task)
+        val meta = listOfNotNull(
+            if (p.hasDate) "scheduled" else null,
+            if (p.category.isNotBlank()) "#${p.category}" else null,
+            if (p.estimateMinutes > 0) "${p.estimateMinutes}m" else null,
+            if (p.priority == 2) "High" else null
+        ).joinToString(" · ")
+        Toast.makeText(this, if (meta.isNotBlank()) "Added ($meta)" else "Task added", Toast.LENGTH_SHORT).show()
+        render()
     }
 
     private fun autoArrangeToday() {
@@ -1069,8 +1459,9 @@ class MainActivity : AppCompatActivity() {
             val a = row.split(','); if (a.size < 3) null else Triple(a[0].toLongOrNull() ?: 0L, a[1].toIntOrNull() ?: 0, a[2] == "1")
         }
         val active = prefs.getBoolean("active", false) && prefs.getLong("end_at", 0L) > now
+        val totalDurSec = prefs.getLong("duration_seconds", 1L).coerceAtLeast(1L)
         val remain = if (active) ((prefs.getLong("end_at", 0L) - now) / 1000).toInt().coerceAtLeast(0) else 0
-        val interruptionCount = prefs.getInt("interruptions", 0)
+        val activeTaskTitle = if (active) FocusSupport.activeTaskTitle(this) else ""
         val todayKey = Store.today()
         val todayEntries = entries.filter { Store.dayStr(Calendar.getInstance().apply { timeInMillis = it.first }) == todayKey }
         val weekEntries = entries.filter { it.first >= now - 7L * 24 * 60 * 60 * 1000 }
@@ -1085,82 +1476,217 @@ class MainActivity : AppCompatActivity() {
         val pal = Look.p(this)
         content.addView(tv("DEEP WORK · PROTECT YOUR TIME", 11f, true, true))
         content.addView(tv("Focus", 30f, true))
-        content.addView(tv("A simple timer, permitted apps and a clear record of your focus.", 14f, muted = true))
-        val modeStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; background = rounded(pal.card, dp(17).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
-        listOf("Pomodoro", "Custom", "Timer").forEachIndexed { i, label ->
-            val v = tv(label, 11f, true).apply {
-                gravity = android.view.Gravity.CENTER; setPadding(dp(5), dp(10), dp(5), dp(10))
-                background = rounded(if (i == 0) pal.accent else pal.card, dp(14).toFloat())
-                setTextColor(if (i == 0) pal.onAccent else pal.sub)
-                setOnClickListener { if (i == 0) confirmFocusStart(25 * 60, "25 min Pomodoro") else focusDurationDialog() }
+        content.addView(segmentedBar(listOf("Timer", "Stats", "Modes"), focusSubTab) { idx ->
+            focusSubTab = idx
+            render()
+        })
+
+        when (focusSubTab) {
+            1 -> {
+                liveFocusRing = null
+                val focusStats = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+                }
+                listOf(
+                    metricCard("Today", Store.fmtDur(todaySeconds / 60)),
+                    metricCard("This week", Store.fmtDur(weekEntries.filter { it.third }.sumOf { it.second } / 60)),
+                    metricCard("Sessions", completed.toString())
+                ).forEach { focusStats.addView(it, LinearLayout.LayoutParams(0, dp(72), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }) }
+                content.addView(focusStats)
+
+                content.addView(tv("YOUR FOCUS STREAK", 11f, true, true).apply { setPadding(0, dp(18), 0, dp(7)) })
+                val streakCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    background = roundedBordered(pal.card, dp(20).toFloat(), pal.border, dp(1))
+                    setPadding(dp(16), dp(14), dp(16), dp(14))
+                }
+                streakCard.addView(tv("$streak\nday${if (streak == 1) "" else "s"}", 20f, true).apply {
+                    gravity = android.view.Gravity.CENTER
+                    background = roundedBordered(pal.surface2, dp(42).toFloat(), pal.border, dp(1))
+                    setTextColor(pal.accent)
+                    layoutParams = LinearLayout.LayoutParams(dp(84), dp(84))
+                })
+                val detail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
+                detail.addView(tv("Current streak", 18f, true))
+                detail.addView(tv("$completed successful sessions · ${Store.fmtDur(totalSeconds / 60)} total", 12f, muted = true).apply { setPadding(0, dp(4), 0, 0) })
+                streakCard.addView(detail, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                content.addView(streakCard)
+
+                content.addView(tv("SESSION PROGRESSION", 11f, true, true).apply { setPadding(0, dp(18), 0, dp(6)) })
+                val levels = listOf(0 to "30 sec", 1 to "1 min", 3 to "3 min", 5 to "5 min", 8 to "10 min", 12 to "15 min", 16 to "30 min", 20 to "45 min", 25 to "60 min", 30 to "Custom")
+                levels.forEach { (need, label) ->
+                    val unlocked = completed >= need
+                    val rowView = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        setPadding(dp(12), dp(9), dp(12), dp(9))
+                        background = roundedBordered(pal.card, dp(14).toFloat(), pal.border, dp(1))
+                    }
+                    rowView.addView(tv(label, 14f, true).weighted())
+                    rowView.addView(statusBadge(if (unlocked) "UNLOCKED" else "$need req", unlocked))
+                    content.addView(rowView, LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(4) })
+                }
+
+                content.addView(tv("DAILY FOCUS · LAST 7 DAYS", 11f, true, true).apply { setPadding(0, dp(18), 0, dp(6)) })
+                val dayRows = (6 downTo 0).map { ago -> val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -ago) }; val key = Store.dayStr(c); val sec = entries.filter { it.third && Store.dayStr(Calendar.getInstance().apply { timeInMillis = it.first }) == key }.sumOf { it.second }; DateFormat.format("EEE", c).toString() to sec }
+                addFocusBars(dayRows)
+                content.addView(tv("WEEKLY FOCUS · LAST 4 WEEKS", 11f, true, true).apply { setPadding(0, dp(18), 0, dp(6)) })
+                val weeks = (3 downTo 0).map { w -> val start = now - (w + 1) * 7L * 24 * 60 * 60 * 1000; val end = now - w * 7L * 24 * 60 * 60 * 1000; "${4 - w}w" to entries.filter { it.third && it.first >= start && it.first < end }.sumOf { it.second } }
+                addFocusBars(weeks)
+                content.addView(tv("MONTHLY ACTIVITY", 11f, true, true).apply { setPadding(0, dp(18), 0, dp(6)) })
+                val month = Calendar.getInstance(); month.set(Calendar.DAY_OF_MONTH, 1); val days = month.getActualMaximum(Calendar.DAY_OF_MONTH)
+                val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundedBordered(pal.card, dp(18).toFloat(), pal.border, dp(1)); setPadding(dp(10), dp(10), dp(10), dp(10)) }
+                for (base in 1..days step 7) {
+                    val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    for (day in base until minOf(base + 7, days + 1)) {
+                        val c = Calendar.getInstance().apply { set(Calendar.DAY_OF_MONTH, day) }
+                        val key = Store.dayStr(c)
+                        val sec = entries.filter { it.third && Store.dayStr(Calendar.getInstance().apply { timeInMillis = it.first }) == key }.sumOf { it.second }
+                        val cell = tv(if (sec > 0) "●\n$day" else "·\n$day", 11f, true).apply {
+                            gravity = android.view.Gravity.CENTER
+                            setTextColor(if (sec > 0) pal.accent else pal.sub)
+                            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f)
+                        }
+                        line.addView(cell)
+                    }
+                    grid.addView(line)
+                }
+                content.addView(grid)
+                content.addView(tv("ACHIEVEMENTS", 11f, true, true).apply { setPadding(0, dp(18), 0, dp(6)) })
+                val badges = listOf(1 to "First focus", 5 to "Five sessions", 7 to "Seven sessions", 10 to "Ten sessions", 25 to "Focus builder", 50 to "Focus champion")
+                badges.forEach { (n, label) -> content.addView(cardRow(tv(label, 13f, true).weighted(), statusBadge(if (completed >= n) "EARNED" else "$n req", completed >= n))) }
             }
-            modeStrip.addView(v, LinearLayout.LayoutParams(0, dp(40), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
-        }
-        content.addView(modeStrip)
-        if (active) {
-            val card = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(18),dp(18),dp(18),dp(18)); background=rounded(Look.p(this@MainActivity).card,dp(22).toFloat()) }
-            card.addView(tv("SESSION IN PROGRESS",10f,true,true))
-            card.addView(tv(String.format(Locale.US,"%02d:%02d",remain/60,remain%60),42f,true))
-            val progress = ((1f - remain.toFloat() / prefs.getLong("duration_seconds", 1L).coerceAtLeast(1L)) * 100).toInt().coerceIn(0,100)
-            val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max=100; this.progress=progress; progressTintList=ColorStateList.valueOf(Look.p(this@MainActivity).accent) }
-            card.addView(bar, LinearLayout.LayoutParams(-1,dp(7)).apply { bottomMargin=dp(10) })
-            card.addView(tv("Your countdown continues when you leave this screen or reopen Priority Mode.",12f,muted=true))
-            card.addView(btn("View live session",true){ resumeFocusSession() })
-            content.addView(card)
-        } else content.addView(btn("Start focus session",true){ focusDurationDialog() })
-        content.addView(btn("Allowed apps for Focus",false){ chooseFocusAppsDialog() })
-        if (!hasUsageAccess()) {
-            content.addView(btn("Enable app-switch detection", false) {
-                AlertDialog.Builder(this).setTitle("Enable Focus monitoring")
-                    .setMessage("Android requires Usage Access permission to detect when you open apps outside your allowed list. The countdown works without it, but interruption tracking will not.")
-                    .setPositiveButton("Open Usage Access settings") { _, _ ->
-                        try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
-                        catch (_: Exception) { Toast.makeText(this, "Open Settings → Apps → Special app access → Usage access → Priority Mode", Toast.LENGTH_LONG).show() }
-                    }.setNegativeButton("Not now", null).show()
-            })
-        } else {
-            content.addView(tv("✓ App-switch detection is enabled", 11f, true, true).apply { setPadding(dp(4), dp(8), 0, 0) })
-        }
-        val focusStats=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-        listOf(metricCard("Today",Store.fmtDur(todaySeconds/60)),metricCard("This week",Store.fmtDur(weekEntries.filter{it.third}.sumOf{it.second}/60)),metricCard("Sessions",completed.toString())).forEach { focusStats.addView(it,LinearLayout.LayoutParams(0,dp(68),1f).apply { setMargins(dp(3),0,dp(3),0) }) }
-        content.addView(focusStats)
+            2 -> {
+                liveFocusRing = null
+                val currentMode = V2Store.text(this, "focus_mode", "Normal")
+                content.addView(tv("ONE-TAP FOCUS MODES", 11f, true, true).apply { setPadding(0, dp(12), 0, dp(6)) })
+                val modeMeta = listOf(
+                    "Normal" to "All selected apps and standard alerts",
+                    "Work" to "Deep work priorities and quiet notifications",
+                    "Study" to "Distraction-free learning window",
+                    "Personal" to "Evening balance and family time",
+                    "Sleep" to "Calm wind-down and minimal screen light",
+                    "Driving" to "Essential navigation and calls only",
+                    "Emergency" to "Unrestricted access when urgent"
+                )
+                modeMeta.forEach { (mode, desc) ->
+                    val isActive = currentMode.equals(mode, ignoreCase = true)
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        setPadding(dp(16), dp(14), dp(14), dp(14))
+                        background = if (isActive) roundedBordered(pal.surface2, dp(16).toFloat(), pal.accent, dp(2))
+                        else roundedBordered(pal.card, dp(16).toFloat(), pal.border, dp(1))
+                        isClickable = true; isFocusable = true
+                        setOnClickListener {
+                            Automation.applyMode(this@MainActivity, mode)
+                            Toast.makeText(this@MainActivity, "$mode mode active", Toast.LENGTH_SHORT).show()
+                            render()
+                        }
+                    }
+                    val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                    info.addView(tv(mode, 15f, true))
+                    info.addView(tv(desc, 12f, muted = true).apply { setPadding(0, dp(2), 0, 0) })
+                    card.addView(info.weighted())
+                    card.addView(statusBadge(if (isActive) "ACTIVE" else "TAP", isActive))
+                    content.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+                }
+                content.addView(btn("Automation rules & schedules", false) { automationDialog() })
+                content.addView(btn("Intelligent launcher profiles", false) { launcherProfilesDialog() })
+                content.addView(btn("Bedtime window & wake-up briefing", false) { bedtimeSettingsDialog() })
+            }
+            else -> {
+                val ringCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = android.view.Gravity.CENTER_HORIZONTAL
+                    setPadding(dp(18), dp(20), dp(18), dp(18))
+                    background = roundedBordered(pal.card, dp(24).toFloat(), pal.border, dp(1))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+                }
+                val ring = FocusRingView(this).apply {
+                    progressFraction = if (active) (remain.toFloat() / totalDurSec.toFloat()).coerceIn(0f, 1f) else 1f
+                    centerText = if (active) String.format(Locale.US, "%02d:%02d", remain / 60, remain % 60) else "25:00"
+                    subText = when {
+                        active && activeTaskTitle.isNotBlank() -> activeTaskTitle
+                        active -> "Stay with your priority"
+                        else -> "Tap a preset below to start"
+                    }
+                }
+                ringCard.addView(ring, LinearLayout.LayoutParams(dp(220), dp(220)))
+                if (active) {
+                    liveFocusRing = ring
+                    val ctrl = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+                    }
+                    ctrl.addView(btn("+5 min", false) {
+                        FocusSupport.extendSession(this, 5)
+                        Toast.makeText(this, "Extended by 5 minutes", Toast.LENGTH_SHORT).show()
+                        render()
+                    }.weighted())
+                    ctrl.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(dp(8), 1) })
+                    ctrl.addView(btn("Stop", false) {
+                        AlertDialog.Builder(this).setTitle("End Focus session early?")
+                            .setMessage("This session will stop without counting toward your streak.")
+                            .setPositiveButton("End") { _, _ ->
+                                FocusSupport.stopSession(this)
+                                focusTimerRunning = false
+                                liveFocusRing = null
+                                PriorityWidgetProvider.refresh(this)
+                                render()
+                            }.setNegativeButton("Keep going", null).show()
+                    }.weighted())
+                    ringCard.addView(ctrl)
+                    scheduleInlineFocusTicker()
+                } else {
+                    liveFocusRing = null
+                    val pills = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) }
+                    }
+                    listOf(5 to "5m", 15 to "15m", 25 to "25m", 45 to "45m").forEachIndexed { idx, (m, lbl) ->
+                        val pill = tv(lbl, 13f, true).apply {
+                            gravity = android.view.Gravity.CENTER
+                            setPadding(dp(6), dp(11), dp(6), dp(11))
+                            background = if (m == 25) rounded(pal.accent, dp(14).toFloat())
+                            else roundedBordered(pal.surface2, dp(14).toFloat(), pal.border, dp(1))
+                            setTextColor(if (m == 25) pal.onAccent else pal.text)
+                            isClickable = true; isFocusable = true
+                            setOnClickListener { startFocusTimerSeconds(m * 60) }
+                        }
+                        pills.addView(pill, LinearLayout.LayoutParams(0, dp(44), 1f).apply { if (idx > 0) marginStart = dp(6) })
+                    }
+                    ringCard.addView(pills)
+                    ringCard.addView(btn("Custom duration", false) { focusDurationDialog() })
+                }
+                content.addView(ringCard)
 
-        content.addView(tv("YOUR FOCUS STREAK",11f,true,true).apply{setPadding(0,dp(18),0,dp(7))})
-        val streakCard=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL;background=rounded(Look.p(this@MainActivity).card,dp(20).toFloat());setPadding(dp(16),dp(14),dp(16),dp(14))}
-        streakCard.addView(tv("🔥\n$streak",24f,true).apply{gravity=android.view.Gravity.CENTER;background=rounded(Look.p(this@MainActivity).card,dp(44).toFloat());layoutParams=LinearLayout.LayoutParams(dp(88),dp(88))})
-        val detail=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(14),0,0,0)}
-        detail.addView(tv("$streak day${if(streak==1)"" else "s"}",25f,true))
-        detail.addView(tv("Current consistency streak",12f,muted=true))
-        detail.addView(tv("$completed successful sessions · ${Store.fmtDur(totalSeconds/60)} focused",12f,true).apply{setPadding(0,dp(6),0,0)})
-        streakCard.addView(detail,LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));content.addView(streakCard)
-
-        content.addView(tv("SESSION PROGRESSION",11f,true,true).apply{setPadding(0,dp(18),0,dp(6))})
-        val levels=listOf(0 to "30 sec",1 to "1 min",3 to "3 min",5 to "5 min",8 to "10 min",12 to "15 min",16 to "30 min",20 to "45 min",25 to "60 min",30 to "Custom")
-        levels.forEach { (need,label) ->
-            val unlocked=completed>=need
-            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(9),dp(12),dp(9));background=rounded(Look.p(this@MainActivity).card,dp(14).toFloat())}
-            row.addView(tv(if(unlocked)"✓" else "🔒",16f,true))
-            row.addView(tv(label,14f,true).apply{setPadding(dp(10),0,0,0);layoutParams=LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f)})
-            row.addView(tv(if(unlocked)"Unlocked" else "$need sessions",11f,muted=true));content.addView(row,LinearLayout.LayoutParams(-1,dp(48)).apply{bottomMargin=dp(4)})
+                content.addView(btn("Allowed apps for Focus", false) { chooseFocusAppsDialog() })
+                if (!hasUsageAccess()) {
+                    content.addView(btn("Enable app-switch detection", false) {
+                        AlertDialog.Builder(this).setTitle("Enable Focus monitoring")
+                            .setMessage("Android requires Usage Access permission to detect when you open apps outside your allowed list. The countdown works without it, but interruption tracking will not.")
+                            .setPositiveButton("Open Usage Access settings") { _, _ ->
+                                try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                                catch (_: Exception) { Toast.makeText(this, "Open Settings → Apps → Special app access → Usage access → Priority Mode", Toast.LENGTH_LONG).show() }
+                            }.setNegativeButton("Not now", null).show()
+                    })
+                } else {
+                    content.addView(cardRow(tv("App-switch detection", 14f, true).weighted(), statusBadge("ON", true)))
+                }
+                content.addView(cardRow(
+                    tv("Today: ${Store.fmtDur(todaySeconds / 60)} · Streak: ${streak}d", 13f, true).weighted(),
+                    tv("View stats ›", 12f, true).apply {
+                        setTextColor(pal.accent)
+                        setOnClickListener { focusSubTab = 1; render() }
+                    }
+                ))
+            }
         }
-
-        content.addView(tv("DAILY FOCUS · LAST 7 DAYS",11f,true,true).apply{setPadding(0,dp(18),0,dp(6))})
-        val dayRows=(6 downTo 0).map { ago -> val c=Calendar.getInstance().apply{add(Calendar.DAY_OF_YEAR,-ago)}; val key=Store.dayStr(c); val sec=entries.filter{it.third && Store.dayStr(Calendar.getInstance().apply{timeInMillis=it.first})==key}.sumOf{it.second}; DateFormat.format("EEE",c).toString() to sec }
-        addFocusBars(dayRows)
-        content.addView(tv("WEEKLY FOCUS · LAST 4 WEEKS",11f,true,true).apply{setPadding(0,dp(18),0,dp(6))})
-        val weeks=(3 downTo 0).map { w -> val start=now-(w+1)*7L*24*60*60*1000; val end=now-w*7L*24*60*60*1000; "${4-w}w" to entries.filter{it.third&&it.first>=start&&it.first<end}.sumOf{it.second} }
-        addFocusBars(weeks)
-        content.addView(tv("MONTHLY ACTIVITY",11f,true,true).apply{setPadding(0,dp(18),0,dp(6))})
-        val month=Calendar.getInstance(); month.set(Calendar.DAY_OF_MONTH,1); val days=month.getActualMaximum(Calendar.DAY_OF_MONTH)
-        val grid=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;background=rounded(Look.p(this@MainActivity).card,dp(18).toFloat());setPadding(dp(10),dp(10),dp(10),dp(10))}
-        for (base in 1..days step 7) { val line=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}; for(day in base until minOf(base+7,days+1)){ val c=Calendar.getInstance().apply{set(Calendar.DAY_OF_MONTH,day)}; val key=Store.dayStr(c); val sec=entries.filter{it.third&&Store.dayStr(Calendar.getInstance().apply{timeInMillis=it.first} )==key}.sumOf{it.second}; val cell=tv(if(sec>0)"●\n$day" else "·\n$day",11f,true).apply{gravity=android.view.Gravity.CENTER;setTextColor(if(sec>0)Look.p(this@MainActivity).accent else Look.p(this@MainActivity).sub);layoutParams=LinearLayout.LayoutParams(0,dp(42),1f)};line.addView(cell)};grid.addView(line) }
-        content.addView(grid)
-        content.addView(tv("${todayEntries.filter{it.third}.size} successful sessions today · ${Store.fmtDur(todaySeconds/60)} focused · ${weekEntries.filter{it.third}.size} successful this week",13f,muted=true).apply{setPadding(0,dp(8),0,0)})
-        content.addView(tv("ACHIEVEMENTS",11f,true,true).apply{setPadding(0,dp(18),0,dp(6))})
-        val badges=listOf(1 to "First focus",5 to "Five sessions",7 to "Seven sessions",10 to "Ten sessions",25 to "Focus builder",50 to "Focus champion")
-        badges.forEach{(n,label)->content.addView(cardRow(tv(if(completed>=n)"🏆 $label" else "◇ $label",13f,true),tv("$n sessions",11f,muted=true)))}
-        content.addView(btn("Review focus app permissions & limits",false){permissionsDialog()})
-        content.addView(tv("Focus interruption detection depends on Android usage-access permissions and device restrictions. Priority Mode cannot guarantee system-level blocking on every phone.",11f,muted=true).apply{setPadding(0,dp(12),0,dp(8))})
+        content.addView(btn("Review focus app permissions & limits", false) { permissionsDialog() })
+        content.addView(tv("Focus interruption detection depends on Android usage-access permissions and device restrictions.", 11f, muted = true).apply { setPadding(0, dp(10), 0, dp(8)) })
     }
 
     private fun addFocusBars(values: List<Pair<String,Int>>) {
@@ -1356,19 +1882,38 @@ class MainActivity : AppCompatActivity() {
         }
         content.addView(summary)
 
-        content.addView(btn("＋  Add expense", true) { addExpenseDialog() })
-        content.addView(row(
-            btn("◷ Reminders") { showExpenseReminders() }.weighted(),
-            btn("▤ Recurring") { MoneySupport.recurringBillsDialog(this) { render() } }.weighted()
-        ))
-        content.addView(row(
-            btn("◎ Budgets") { MoneySupport.manageBudgetsDialog(this) { render() } }.weighted(),
-            btn("⌕ Search") { MoneySupport.searchAllExpensesDialog(this) { render() } }.weighted()
-        ))
-        content.addView(row(
-            btn("⇧ Import share") { showShareImportHelp() }.weighted(),
-            btn("↓ Export CSV") { exportExpensesCsv() }.weighted()
-        ))
+        val expenseActions = listOf(
+            ("+ Expense" to true) to { addExpenseDialog() },
+            ("Budgets" to false) to { MoneySupport.manageBudgetsDialog(this) { render() } },
+            ("Recurring" to false) to { MoneySupport.recurringBillsDialog(this) { render() } },
+            ("Reminders" to false) to { showExpenseReminders() },
+            ("Import" to false) to { showShareImportHelp() },
+            ("Export CSV" to false) to { exportExpensesCsv() }
+        )
+        expenseActions.chunked(3).forEach { chunk ->
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            }
+            chunk.forEachIndexed { idx, (labelMeta, action) ->
+                val (lbl, isPrimary) = labelMeta
+                val tile = tv(lbl, 12f, true).apply {
+                    gravity = android.view.Gravity.CENTER
+                    setPadding(dp(6), dp(12), dp(6), dp(12))
+                    background = if (isPrimary) rounded(palette.accent, dp(14).toFloat())
+                    else roundedBordered(palette.card, dp(14).toFloat(), palette.border, dp(1))
+                    setTextColor(if (isPrimary) palette.onAccent else palette.text)
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { action() }
+                }
+                r.addView(tile, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                    if (idx > 0) marginStart = dp(6)
+                })
+            }
+            content.addView(r)
+        }
+        content.addView(btn("Search all expenses", false) { MoneySupport.searchAllExpensesDialog(this) { render() } })
 
         // Per-category budget statuses
         val catBudgets = budgets.filterKeys { it != "MONTHLY_TOTAL" }
@@ -1451,15 +1996,44 @@ class MainActivity : AppCompatActivity() {
         content.addView(insightCard)
         content.addView(tv("Insights are calculated privately on this phone from expenses you record or import. Suggestions are prompts for review, not financial advice.", 11f, muted = true).apply { setPadding(0, dp(8), 0, 0) })
         content.addView(tv("RECENT EXPENSES · TAP TO EDIT", 11f, true, true).apply { setPadding(0, dp(18), 0, dp(6)) })
+        val filterCats = listOf("All", "Food", "Travel", "Bills", "Shopping", "Other")
+        val chipStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(6)) }
+        filterCats.forEachIndexed { idx, cat ->
+            val key = if (cat == "All") "" else cat
+            val active = expenseCatFilter.equals(key, ignoreCase = true)
+            val chip = tv(cat, 11f, true).apply {
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                background = if (active) rounded(palette.accent, dp(16).toFloat())
+                else roundedBordered(palette.card, dp(16).toFloat(), palette.border, dp(1))
+                setTextColor(if (active) palette.onAccent else palette.sub)
+                isClickable = true; isFocusable = true
+                setOnClickListener { expenseCatFilter = key; render() }
+            }
+            chipStrip.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (idx > 0) marginStart = dp(6)
+            })
+        }
+        content.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chipStrip)
+        })
         if (rows.length() == 0) content.addView(tv("No expenses recorded yet. Your charts will fill in as you add or import transactions.", 13f, muted = true))
-        for (i in (rows.length() - 1 downTo 0).take(30)) {
+        var shownExpenses = 0
+        for (i in rows.length() - 1 downTo 0) {
+            if (shownExpenses >= 30) break
             val o = rows.optJSONObject(i) ?: continue
+            val catName = o.optString("category", "Other")
+            if (expenseCatFilter.isNotEmpty() && !catName.equals(expenseCatFilter, ignoreCase = true)) continue
             val title = o.optString("title", "Expense")
-            val meta = listOf(o.optString("category", "Other"), o.optString("date", "")).filter { it.isNotBlank() }.joinToString(" · ")
+            val meta = listOf(catName, o.optString("date", "")).filter { it.isNotBlank() }.joinToString(" · ")
             val rowView = cardRow(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(tv(title, 14f, true)); addView(tv(meta, 11f, muted = true)) }.weighted(), tv("₹${money(o.optDouble("amount", 0.0))}", 14f, true))
             rowView.isClickable = true; rowView.isFocusable = true
             rowView.setOnClickListener { MoneySupport.editExpenseDialog(this, i) { render() } }
             content.addView(rowView)
+            shownExpenses++
+        }
+        if (rows.length() > 0 && shownExpenses == 0) {
+            content.addView(tv("No expenses in $expenseCatFilter.", 13f, muted = true).apply { setPadding(0, dp(6), 0, 0) })
         }
         content.addView(tv("Expense data stays on this device and is included in Priority Mode backups. Shared transaction text is only imported after your review.", 11f, muted = true).apply { setPadding(0, dp(14), 0, 0) })
     }
@@ -2001,109 +2575,192 @@ class MainActivity : AppCompatActivity() {
         val completedToday = tasks.count { it.done && it.doneAt > 0L && Store.dayStr(Calendar.getInstance().apply { timeInMillis = it.doneAt }) == today }
         val totalToday = todayTasks.size + completedToday
         val progress = if (totalToday == 0) 0 else completedToday * 100 / totalToday
-        val focusPrefs = getSharedPreferences("pm_focus_session", MODE_PRIVATE)
-        val focusActive = focusPrefs.getBoolean("active", false) && focusPrefs.getLong("end_at", 0L) > System.currentTimeMillis()
+        val focusActive = FocusSupport.isActive(this)
         val now = System.currentTimeMillis()
         val dueToday = todayTasks.sortedWith(compareBy<Task> { if (it.due > 0L) it.due else Long.MAX_VALUE }.thenByDescending { it.priority })
         val first = pending.count { it.priority >= 2 }
         val second = pending.count { it.priority == 1 }
         val third = pending.count { it.priority <= 0 }
-        val navy = Color.rgb(20, 32, 55)
         val ink = Color.rgb(12, 22, 40)
         val lime = Color.rgb(205, 242, 151)
         val cyan = Color.rgb(42, 199, 224)
         val lilac = Color.rgb(221, 199, 235)
 
-        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(dp(2), dp(8), dp(2), dp(12)) }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(dp(2), dp(2), dp(2), dp(10)) }
         val identity = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
-        identity.addView(tv(greeting, 13f, muted = true))
-        identity.addView(tv("Your day, in control", 24f, true))
-        identity.addView(tv(DateFormat.format("EEEE, d MMMM", now).toString(), 12f, muted = true))
+        identity.addView(tv("$greeting · ${DateFormat.format("EEE, d MMM", now)}", 12f, muted = true))
+        identity.addView(tv("Your day, in control", 23f, true))
         head.addView(identity)
-        head.addView(tv("◉", 21f, true).apply { setPadding(dp(12), dp(8), dp(12), dp(8)); setOnClickListener { appSecuritySettings() } })
-        head.addView(tv("⚙", 20f, true).apply { setPadding(dp(8), dp(8), dp(4), dp(8)); setOnClickListener { selectedTab = "settings"; render() } })
+        val curMode = V2Store.text(this, "focus_mode", "Normal")
+        head.addView(statusBadge(curMode, curMode != "Normal").apply {
+            isClickable = true
+            setOnClickListener { focusModesDialog() }
+        })
         content.addView(head)
 
-        // Priority overview: three actionable tiers, not generic counters.
-        val priorityWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded(navy, dp(22).toFloat()); setPadding(dp(15), dp(15), dp(15), dp(15)) }
-        priorityWrap.addView(tv("YOUR PRIORITIES", 11f, true).apply { setTextColor(Color.LTGRAY) })
-        priorityWrap.addView(tv("What matters today", 19f, true).apply { setTextColor(Color.WHITE); setPadding(0, dp(2), 0, dp(10)) })
+        // Live inline Focus banner whenever a session is active — no popup needed!
+        if (focusActive) {
+            val fTask = FocusSupport.activeTaskTitle(this)
+            val banner = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                background = roundedBordered(pal.surface2, dp(16).toFloat(), pal.accent, dp(1))
+                setPadding(dp(14), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
+                isClickable = true
+                setOnClickListener { selectedTab = "focus"; focusSubTab = 0; render() }
+            }
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
+            val r = FocusSupport.remainingSeconds(this)
+            val timerTv = tv("${r / 60}:${(r % 60).toString().padStart(2, '0')} focusing", 16f, true).apply { setTextColor(pal.accent) }
+            liveHomeTimerView = timerTv
+            info.addView(timerTv)
+            if (fTask.isNotBlank()) info.addView(tv(fTask, 11f, muted = true).apply { maxLines = 1 })
+            banner.addView(info)
+            banner.addView(btn("+5m") { FocusSupport.extendSession(this, 5); render() })
+            banner.addView(iconBtn(R.drawable.ic_action_stop, pal.warn, "Stop focus", 18) {
+                FocusSupport.stopSession(this)
+                PriorityWidgetProvider.refresh(this)
+                render()
+            })
+            content.addView(banner)
+            scheduleInlineFocusTicker()
+        } else {
+            liveHomeTimerView = null
+        }
+
+        // Inline 1-tap Quick-Add bar right on Home.
+        val quickWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            background = roundedBordered(pal.card, dp(16).toFloat(), pal.border, dp(1))
+            setPadding(dp(12), dp(6), dp(6), dp(6))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
+        }
+        val quickInput = EditText(this).apply {
+            hint = "Quick add: Call Raj 5pm !high 15m"
+            setTextColor(pal.text)
+            setHintTextColor(pal.sub)
+            background = null
+            textSize = 14f
+            setSingleLine()
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            setPadding(dp(4), dp(8), dp(6), dp(8))
+        }
+        val submitQuick: () -> Unit = {
+            val raw = quickInput.text.toString().trim()
+            if (raw.isNotEmpty()) {
+                quickInput.setText("")
+                createQuickTaskFromText(raw)
+            }
+        }
+        quickInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) { submitQuick(); true } else false
+        }
+        quickWrap.addView(quickInput, LinearLayout.LayoutParams(0, -2, 1f))
+        quickWrap.addView(btn("Add", primary = true) { submitQuick() })
+        content.addView(quickWrap)
+
+        // Priority overview: three crisp, actionable tiers.
+        val priorityWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBordered(pal.card, dp(20).toFloat(), pal.border, dp(1))
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        val pHead = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+        pHead.addView(tv("YOUR PRIORITIES", 10.5f, true, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+        pHead.addView(tv("$progress% today", 12f, true).apply { setTextColor(pal.accent) })
+        priorityWrap.addView(pHead)
+        val pBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; this.progress = progress
+            progressTintList = ColorStateList.valueOf(pal.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(pal.border)
+        }
+        priorityWrap.addView(pBar, LinearLayout.LayoutParams(-1, dp(5)).apply { setMargins(0, dp(6), 0, dp(12)) })
+
         val priorityRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf(Triple("FIRST", first, lime), Triple("SECOND", second, cyan), Triple("THIRD", third, lilac)).forEachIndexed { i, item ->
-            val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded(item.third, dp(15).toFloat()); setPadding(dp(10), dp(10), dp(7), dp(10)); isClickable = true; isFocusable = true; setOnClickListener { selectedTab = "planner"; filterCat = when(i){0->"__High__";1->"__Medium__";else->"__Low__"}; render() } }
-            card.addView(tv(item.first, 9f, true).apply { setTextColor(ink) })
-            card.addView(tv(item.second.toString(), 26f, true).apply { setTextColor(ink); setPadding(0, dp(2), 0, 0) })
-            card.addView(tv("${if(i==0) "Critical" else if(i==1) "Important" else "Later"}", 10f).apply { setTextColor(ink) })
-            priorityRow.addView(card, LinearLayout.LayoutParams(0, dp(91), 1f).apply { setMargins(if(i==0)0 else dp(5), 0, if(i==2)0 else dp(2), 0) })
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(item.third, dp(14).toFloat())
+                setPadding(dp(11), dp(10), dp(8), dp(10))
+                isClickable = true; isFocusable = true
+                setOnClickListener {
+                    selectedTab = "planner"; planSubTab = 0
+                    filterCat = when (i) { 0 -> "__High__"; 1 -> "__Medium__"; else -> "__Low__" }
+                    render()
+                }
+            }
+            card.addView(tv(item.first, 9.5f, true).apply { setTextColor(ink) })
+            card.addView(tv(item.second.toString(), 25f, true).apply { setTextColor(ink); setPadding(0, dp(1), 0, 0) })
+            card.addView(tv(if (i == 0) "Critical" else if (i == 1) "Important" else "Later", 10f).apply { setTextColor(ink) })
+            priorityRow.addView(card, LinearLayout.LayoutParams(0, dp(84), 1f).apply { setMargins(if (i == 0) 0 else dp(4), 0, if (i == 2) 0 else dp(4), 0) })
         }
         priorityWrap.addView(priorityRow)
         content.addView(priorityWrap)
 
-        val progressCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded(pal.card, dp(18).toFloat()); setPadding(dp(15), dp(13), dp(15), dp(13)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) } }
-        val progressHead = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
-        progressHead.addView(tv("TODAY'S PROGRESS", 11f, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
-        progressHead.addView(tv("$progress%", 23f, true).apply { setTextColor(pal.accent) })
-        progressCard.addView(progressHead)
-        progressCard.addView(tv("$completedToday completed  ·  ${todayTasks.size} remaining", 12f, muted = true).apply { setPadding(0, dp(4), 0, dp(9)) })
-        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; this.progress = progress; progressTintList = ColorStateList.valueOf(pal.accent); progressBackgroundTintList = ColorStateList.valueOf(pal.sub) }
-        progressCard.addView(bar, LinearLayout.LayoutParams(-1, dp(7)))
-        content.addView(progressCard)
-
-        val section = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(0, dp(17), 0, dp(8)) }
-        section.addView(tv("TODAY'S TASKS", 12f, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
-        section.addView(tv("View all  ›", 12f, true).apply { setTextColor(pal.accent); setOnClickListener { selectedTab = "planner"; filterCat = "__Today__"; render() } })
+        // Today's tasks with 1-tap complete & 1-tap Focus right on each row.
+        val section = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(0, dp(16), 0, dp(7)) }
+        section.addView(tv("TODAY'S TASKS · ${dueToday.size}", 11.5f, true, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+        section.addView(tv("Plan all  ›", 12f, true).apply {
+            setTextColor(pal.accent)
+            setOnClickListener { selectedTab = "planner"; planSubTab = 0; filterCat = "__Today__"; render() }
+        })
         content.addView(section)
 
         if (dueToday.isEmpty()) {
-            val empty = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER; background = rounded(pal.card, dp(18).toFloat()); setPadding(dp(18), dp(22), dp(18), dp(22)) }
-            empty.addView(tv("You're clear for now", 17f, true))
-            empty.addView(tv("Add a task and give it a priority or time.", 12f, muted = true).apply { setPadding(0, dp(4), 0, dp(10)) })
-            empty.addView(btn("＋  Add your first task", true) { taskDialog(null) })
+            val empty = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER
+                background = roundedBordered(pal.card, dp(16).toFloat(), pal.border, dp(1))
+                setPadding(dp(16), dp(18), dp(16), dp(18))
+            }
+            empty.addView(tv("You're clear for now", 16f, true))
+            empty.addView(tv("Use the Quick Add bar above or tap + to plan your day.", 12f, muted = true).apply { setPadding(0, dp(4), 0, 0) })
             content.addView(empty)
         } else {
             dueToday.take(5).forEach { task ->
-                val accent = when(task.priority) { 2 -> Color.rgb(205,242,151); 1 -> cyan; else -> lilac }
-                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; background = rounded(pal.card, dp(16).toFloat()); setPadding(dp(12), dp(11), dp(12), dp(11)); isClickable = true; isFocusable = true; setOnClickListener { taskDialog(task) } }
+                val accent = Color.parseColor(PriorityLogic.priorityColorHex(task.priority))
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    background = roundedBordered(pal.card, dp(15).toFloat(), pal.border, dp(1))
+                    setPadding(dp(8), dp(6), dp(4), dp(6))
+                    isClickable = true; isFocusable = true
+                    setOnClickListener { taskDialog(task) }
+                }
                 val stripe = View(this).apply { background = rounded(accent, dp(3).toFloat()) }
-                row.addView(stripe, LinearLayout.LayoutParams(dp(4), dp(43)).apply { rightMargin = dp(10) })
+                row.addView(stripe, LinearLayout.LayoutParams(dp(4), dp(38)).apply { rightMargin = dp(6) })
+                val cb = CheckBox(this).apply {
+                    buttonTintList = ColorStateList.valueOf(pal.accent)
+                    setOnCheckedChangeListener { _, checked -> if (checked) complete(task) }
+                }
+                row.addView(cb)
                 val detail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
-                detail.addView(tv(task.title, 14f, true))
-                detail.addView(tv((if(task.due > 0L) DateFormat.format("h:mm a",task.due).toString() else "No time set") + "  ·  " + when(task.priority){2->"First priority";1->"Second priority";else->"Third priority"}, 11f, muted = true))
+                detail.addView(tv(task.title, 14f, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                detail.addView(tv(
+                    (if (task.due > 0L) DateFormat.format("h:mm a", task.due).toString() else "Anytime") +
+                        (if (task.estimate > 0) " · ${task.estimate}m" else "") +
+                        " · " + PriorityLogic.priorityLabel(task.priority),
+                    11f, muted = true
+                ))
                 row.addView(detail)
-                row.addView(tv("›", 22f, true).apply { setTextColor(pal.sub) })
-                content.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
+                row.addView(iconBtn(R.drawable.ic_action_play, pal.accent, "Focus on ${task.title}", 18) { startFocusForTask(task) })
+                content.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
             }
         }
 
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf(Triple("＋", "New task") { taskDialog(null) }, Triple("◷", "Plan day") { selectedTab = "planner"; render() }, Triple("⚡", "Focus") { focusDurationDialog() }).forEach { action ->
-            val tile = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER; background = rounded(pal.card, dp(15).toFloat()); setPadding(dp(5), dp(10), dp(5), dp(9)); isClickable = true; setOnClickListener { action.third() } }
-            tile.addView(tv(action.first, 20f, true).apply { setTextColor(pal.accent) })
-            tile.addView(tv(action.second, 10f, true))
-            actions.addView(tile, LinearLayout.LayoutParams(0, dp(66), 1f).apply { setMargins(dp(3), dp(9), dp(3), 0) })
-        }
-        content.addView(actions)
-
-        val next = pending.filter { it !in dueToday }.sortedWith(compareByDescending<Task> { it.priority }.thenBy { if(it.due == 0L) Long.MAX_VALUE else it.due }).firstOrNull()
-        if (next != null) {
-            content.addView(tv("UP NEXT", 11f, true, true).apply { setPadding(0, dp(17), 0, dp(7)) })
-            content.addView(cardRow(tv(next.title, 14f, true).weighted(), btn("Open") { taskDialog(next) }))
-        }
-
-        if (focusActive) content.addView(btn("Resume active Focus session (${FocusSupport.remainingSeconds(this) / 60}m left)", true) { resumeFocusSession() })
-
-        // Surface today's daily habits directly on the Dashboard for one-tap check-off.
+        // Daily habits check-off strip
         val habits = V2Store.habits(this)
         if (habits.isNotEmpty()) {
             val habitDone = V2Store.map(this, "habit_done")
-            content.addView(tv("DAILY HABITS", 11f, true, true).apply { setPadding(0, dp(16), 0, dp(6)) })
+            content.addView(tv("DAILY HABITS", 11f, true, true).apply { setPadding(0, dp(14), 0, dp(6)) })
             val strip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             habits.forEach { h ->
                 val doneDates = habitDone[h].orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
                 val checked = today in doneDates
-                val pill = tv("${if (checked) "✓ " else "○ "}$h", 11f, true).apply {
+                val pill = tv("${if (checked) "✓ " else "○ "}$h", 12f, true).apply {
                     setPadding(dp(12), dp(8), dp(12), dp(8))
-                    background = rounded(if (checked) pal.accent else pal.card, dp(16).toFloat())
+                    background = roundedBordered(if (checked) pal.accent else pal.card, dp(16).toFloat(), if (checked) pal.accent else pal.border, dp(1))
                     setTextColor(if (checked) pal.onAccent else pal.text)
                     isClickable = true
                     setOnClickListener {
@@ -2118,31 +2775,41 @@ class MainActivity : AppCompatActivity() {
             content.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(strip) })
         }
 
-        // Compact Essentials Dock for one-tap access to chosen everyday apps.
+        // Compact Essentials Dock (populated asynchronously so cold start never stalls).
         val essentialPkgs = getSharedPreferences("pm_home_essentials", MODE_PRIVATE).getStringSet("packages", emptySet()) ?: emptySet()
-        val dockApps = allApps.filter { it.pkg in essentialPkgs }.take(5)
+        val dockApps = if (appsLoaded) allAppsCache.filter { it.pkg in essentialPkgs }.take(5) else emptyList()
         if (dockApps.isNotEmpty()) {
-            val dockHead = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(0, dp(16), 0, dp(6)) }
+            val dockHead = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(0, dp(14), 0, dp(6)) }
             dockHead.addView(tv("ESSENTIALS DOCK", 11f, true, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
-            dockHead.addView(tv("Edit", 11f, true).apply { setTextColor(pal.accent); setOnClickListener { chooseHomeAppsDialog() } })
+            dockHead.addView(tv("Edit", 12f, true).apply { setTextColor(pal.accent); setOnClickListener { chooseHomeAppsDialog() } })
             content.addView(dockHead)
-            val dockRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; background = rounded(pal.card, dp(18).toFloat()); setPadding(dp(6), dp(8), dp(6), dp(8)) }
+            val dockRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = roundedBordered(pal.card, dp(16).toFloat(), pal.border, dp(1))
+                setPadding(dp(6), dp(10), dp(6), dp(10))
+            }
             dockApps.forEach { app ->
                 val item = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER; isClickable = true; isFocusable = true; setOnClickListener { launchApp(app) } }
                 val iconView = ImageView(this).apply {
-                    try { setImageDrawable(packageManager.getApplicationIcon(app.pkg)) } catch (_: Exception) {}
+                    cachedAppIcon(app.pkg)?.let { setImageDrawable(it) }
                     scaleType = ImageView.ScaleType.FIT_CENTER
                 }
                 item.addView(iconView, LinearLayout.LayoutParams(dp(34), dp(34)))
-                item.addView(tv(app.label.take(10), 9f).apply { maxLines = 1; gravity = android.view.Gravity.CENTER; setPadding(0, dp(3), 0, 0) })
+                item.addView(tv(app.label.take(10), 10f).apply { maxLines = 1; gravity = android.view.Gravity.CENTER; setPadding(0, dp(3), 0, 0) })
                 dockRow.addView(item, LinearLayout.LayoutParams(0, -2, 1f))
             }
             content.addView(dockRow)
-        } else {
+        } else if (appsLoaded && essentialPkgs.isEmpty()) {
             content.addView(btn("＋ Set up Essentials Dock on Home", false) { chooseHomeAppsDialog() })
         }
 
-        if (!isPriorityHomeRoleHeld()) content.addView(btn("Make Priority Mode your Home screen", false) { beginPriorityModeActivation() })
+        val next = pending.filter { it !in dueToday }.sortedWith(compareByDescending<Task> { it.priority }.thenBy { if (it.due == 0L) Long.MAX_VALUE else it.due }).firstOrNull()
+        if (next != null) {
+            content.addView(tv("UP NEXT", 11f, true, true).apply { setPadding(0, dp(14), 0, dp(5)) })
+            content.addView(cardRow(tv(next.title, 14f, true).weighted(), iconBtn(R.drawable.ic_action_play, pal.accent, "Focus on ${next.title}", 18) { startFocusForTask(next) }, btn("Open") { taskDialog(next) }))
+        }
+
+        if (!isPriorityHomeRoleHeld()) content.addView(btn("Make Priority Mode your Home screen", true) { beginPriorityModeActivation() })
     }
 
     private fun addDailyTimeline(tasks: List<Task>) {
@@ -2473,7 +3140,10 @@ class MainActivity : AppCompatActivity() {
             android.util.Log.e("PriorityMode", "Could not start focus monitor", e)
         }
         PriorityWidgetProvider.refresh(this)
-        showActiveFocusDialog()
+        selectedTab = "focus"
+        focusSubTab = 0
+        render()
+        Toast.makeText(this, "Focus started (${seconds / 60}m${if (seconds % 60 > 0) " ${seconds % 60}s" else ""})", Toast.LENGTH_SHORT).show()
     }
 
     private fun showActiveFocusDialog() {
@@ -2566,7 +3236,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
             setPadding(dp(3), dp(8), dp(3), dp(8))
-            background = rounded(pal.card, dp(15).toFloat())
+            background = roundedBordered(pal.card, dp(15).toFloat(), pal.border, dp(1))
             layoutParams = LinearLayout.LayoutParams(0, dp(112), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
             isClickable = true
             isFocusable = true
@@ -2590,7 +3260,7 @@ class MainActivity : AppCompatActivity() {
                 elevation = 0f
             }
             val image = ImageView(this@MainActivity).apply {
-                try { setImageDrawable(packageManager.getApplicationIcon(app.pkg)) } catch (_: Exception) {}
+                cachedAppIcon(app.pkg)?.let { setImageDrawable(it) }
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = null
             }
@@ -2622,11 +3292,21 @@ class MainActivity : AppCompatActivity() {
         content.addView(grid)
     }
 
-    private fun settingsGroup(title: String, items: List<Pair<String, () -> Unit>>) {
-        content.addView(tv(title.uppercase(Locale.getDefault()), 11f, true, true).apply { setPadding(0, dp(20), 0, dp(6)) })
+    private fun settingsGroup(title: String, items: List<Pair<String, () -> Unit>>, badges: Map<String, Pair<String, Boolean>> = emptyMap()) {
+        val pal = Look.p(this)
+        content.addView(tv(title.uppercase(Locale.getDefault()), 11f, true, true).apply { setPadding(0, dp(18), 0, dp(6)) })
         items.forEach { (label, action) ->
-            val row = cardRow(tv(label, 15f, true).weighted(), tv("›", 24f, true).apply { setTextColor(Look.p(this@MainActivity).accent) })
+            val badge = badges[label]
+            val views = mutableListOf<View>(tv(label, 14.5f, true).weighted())
+            if (badge != null) {
+                views.add(statusBadge(badge.first, badge.second).apply {
+                    layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+                })
+            }
+            views.add(tv("›", 22f, true).apply { setTextColor(pal.accent) })
+            val row = cardRow(*views.toTypedArray())
             row.isClickable = true
+            row.isFocusable = true
             row.setOnClickListener { action() }
             content.addView(row)
         }
@@ -2649,14 +3329,19 @@ class MainActivity : AppCompatActivity() {
         val tile = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            background = rounded(pal.card, dp(20).toFloat())
-            setPadding(dp(13), dp(12), dp(10), dp(12))
+            background = roundedBordered(pal.card, dp(16).toFloat(), pal.border, dp(1))
+            setPadding(dp(12), dp(11), dp(10), dp(11))
             isClickable = true
             isFocusable = true
             setOnClickListener { launchApp(app) }
             setOnLongClickListener {
                 AlertDialog.Builder(this@MainActivity).setTitle(app.label).setItems(arrayOf("Open app", "Assign category", "Hide app", "App info")) { _, choice ->
-                    when(choice){0->launchApp(app);1->askText("App category",V2Store.appGroups(this@MainActivity)[app.pkg]?:""){V2Store.setAppGroup(this@MainActivity,app.pkg,it);render()};2->{val h=V2Store.hidden(this@MainActivity);h.add(app.pkg);V2Store.setHidden(this@MainActivity,h);render()};3->try{startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${app.pkg}")))}catch(_:Exception){}}
+                    when (choice) {
+                        0 -> launchApp(app)
+                        1 -> askText("App category", V2Store.appGroups(this@MainActivity)[app.pkg] ?: "") { V2Store.setAppGroup(this@MainActivity, app.pkg, it); render() }
+                        2 -> { val h = V2Store.hidden(this@MainActivity); h.add(app.pkg); V2Store.setHidden(this@MainActivity, h); render() }
+                        3 -> try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.pkg}"))) } catch (_: Exception) {}
+                    }
                 }.show(); true
             }
             val out = android.util.TypedValue()
@@ -2664,10 +3349,10 @@ class MainActivity : AppCompatActivity() {
             foreground = if (Build.VERSION.SDK_INT >= 23) getDrawable(out.resourceId) else null
         }
         val iconView = ImageView(this).apply {
-            try { setImageDrawable(packageManager.getApplicationIcon(app.pkg)) } catch (_: Exception) {}
+            cachedAppIcon(app.pkg)?.let { setImageDrawable(it) }
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        tile.addView(iconView, LinearLayout.LayoutParams(dp(42), dp(42)))
+        tile.addView(iconView, LinearLayout.LayoutParams(dp(40), dp(40)))
         val label = tv(app.label, 13f, true).apply {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -2705,10 +3390,10 @@ class MainActivity : AppCompatActivity() {
         }
         (listOf("All") + cats).forEach { name ->
             val on = (name == "All" && filterCat.isEmpty()) || name == filterCat
-            line.addView(tv(name, 14f).apply {
-                setTextColor(if (on) p.bg else p.text)
-                background = rounded(if (on) p.accent else p.card, dp(18).toFloat())
-                setPadding(dp(14), dp(6), dp(14), dp(6))
+            line.addView(tv(name, 13f, true).apply {
+                setTextColor(if (on) p.onAccent else p.text)
+                background = roundedBordered(if (on) p.accent else p.card, dp(18).toFloat(), if (on) p.accent else p.border, dp(1))
+                setPadding(dp(14), dp(7), dp(14), dp(7))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { setMargins(0, 0, dp(8), 0) }
@@ -2725,30 +3410,47 @@ class MainActivity : AppCompatActivity() {
     private fun meta(t: Task): String {
         val parts = mutableListOf<String>()
         if (t.due > 0) parts.add(DateFormat.format("EEE d MMM, h:mm a", t.due).toString())
-        if (t.repeat > 0) parts.add("🔁 " + arrayOf("", "Daily", "Weekly", "Monthly")[t.repeat])
-        if (t.estimate > 0) parts.add("⏱ " + Store.fmtDur(t.estimate))
+        if (t.repeat > 0) parts.add("↻ " + arrayOf("", "Daily", "Weekly", "Monthly")[t.repeat])
+        if (t.estimate > 0) parts.add(Store.fmtDur(t.estimate))
         if (t.category.isNotEmpty()) parts.add(t.category)
-        if (t.subs.isNotEmpty()) parts.add("☑ ${t.subs.count { it.done }}/${t.subs.size}")
-        if (t.notes.isNotBlank()) parts.add("📝")
+        if (t.subs.isNotEmpty()) parts.add("${t.subs.count { it.done }}/${t.subs.size} done")
         return parts.joinToString(" · ")
     }
 
     private fun taskRow(t: Task): View {
         val pal = Look.p(this)
         val overdue = t.due in 1 until System.currentTimeMillis()
-        val prefix = (if (overdue) "⚠ " else "") + when (t.priority) { 2 -> "▲ "; 0 -> "▽ "; else -> "" }
+        val barColor = if (overdue) pal.warn else Color.parseColor(PriorityLogic.priorityColorHex(t.priority))
         val m = meta(t)
+        val stripe = View(this).apply { background = rounded(barColor, dp(3).toFloat()) }
         val cb = CheckBox(this).apply {
-            text = prefix + t.title + (if (m.isNotEmpty()) "\n$m" else "")
-            textSize = 17f
+            text = t.title + (if (m.isNotEmpty()) "\n$m" else "")
+            textSize = 15f
             setTextColor(if (overdue) pal.warn else pal.text)
             buttonTintList = ColorStateList.valueOf(pal.accent)
             setOnCheckedChangeListener { _, checked -> if (checked) complete(t) }
         }.weighted()
-        // swipe right = complete, swipe left = postpone
+        val focusPlay = iconBtn(R.drawable.ic_action_play, pal.accent, "Focus on ${t.title}", 18) { startFocusForTask(t) }
+        val moreBtn = tv("⋮", 19f, true).apply {
+            setPadding(dp(8), dp(8), dp(6), dp(8))
+            setTextColor(pal.sub)
+            isClickable = true
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity).setTitle(t.title)
+                    .setItems(arrayOf("Focus on this task", "Edit task", "Postpone", "Delete")) { _, which ->
+                        when (which) {
+                            0 -> startFocusForTask(t)
+                            1 -> taskDialog(t)
+                            2 -> postponeDialog(t)
+                            3 -> deleteTask(t)
+                        }
+                    }.show()
+            }
+        }
         return swipeCardRow(
             { complete(t) }, { postponeDialog(t) },
-            cb, icon("✎") { taskDialog(t) }, icon("⏰") { postponeDialog(t) }, icon("✕") { deleteTask(t) }
+            stripe.apply { layoutParams = LinearLayout.LayoutParams(dp(4), dp(42)).apply { marginEnd = dp(8) } },
+            cb, focusPlay, moreBtn
         )
     }
 

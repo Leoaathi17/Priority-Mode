@@ -181,4 +181,44 @@ class PriorityModeSmokeTest {
         assertEquals(0, PriorityLogic.safeJsonArray("{broken").length())
         assertEquals(0, PriorityLogic.safeJsonObject("[broken").length())
     }
+
+    @Test
+    fun smoke_resolveBottomTab_mapping() {
+        assertEquals("home", PriorityLogic.resolveBottomTab("home"))
+        assertEquals("plan", PriorityLogic.resolveBottomTab("planner"))
+        assertEquals("plan", PriorityLogic.resolveBottomTab("calendar"))
+        assertEquals("plan", PriorityLogic.resolveBottomTab("dates"))
+        assertEquals("apps", PriorityLogic.resolveBottomTab("apps"))
+        assertEquals("focus", PriorityLogic.resolveBottomTab("focus"))
+        assertEquals("focus", PriorityLogic.resolveBottomTab("automation"))
+        assertEquals("focus", PriorityLogic.resolveBottomTab("insights"))
+        assertEquals("more", PriorityLogic.resolveBottomTab("expenses"))
+        assertEquals("more", PriorityLogic.resolveBottomTab("discover"))
+        assertEquals("more", PriorityLogic.resolveBottomTab("settings"))
+        assertEquals("more", PriorityLogic.resolveBottomTab("more"))
+    }
+
+    @Test
+    fun smoke_shouldRescheduleDaily() {
+        assertTrue(PriorityLogic.shouldRescheduleDaily(null, "2026-12-28"))
+        assertTrue(PriorityLogic.shouldRescheduleDaily("", "2026-12-28"))
+        assertTrue(PriorityLogic.shouldRescheduleDaily("2026-12-27", "2026-12-28"))
+        assertFalse(PriorityLogic.shouldRescheduleDaily("2026-12-28", "2026-12-28"))
+    }
+
+    @Test
+    fun smoke_globalSearch_ranking() {
+        val entries = listOf(
+            PriorityLogic.SearchEntry("1", "Note", "Meeting notes with Raj", "Quick note"),
+            PriorityLogic.SearchEntry("2", "Task", "Pay electricity bill", "Bills"),
+            PriorityLogic.SearchEntry("3", "App", "Paytm", "net.one97.paytm"),
+            PriorityLogic.SearchEntry("4", "Shortcut", "Pay", "Jump directly")
+        )
+        assertTrue(PriorityLogic.rankSearchResults("   ", entries).isEmpty())
+        val hits = PriorityLogic.rankSearchResults("pay", entries)
+        assertEquals(3, hits.size)
+        assertEquals("4", hits[0].id) // exact match first
+        assertEquals("2", hits[1].id) // startsWith ("Pay electricity bill") sorted ahead of "Paytm"
+        assertEquals("3", hits[2].id)
+    }
 }
