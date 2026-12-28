@@ -1,0 +1,184 @@
+package com.photoai.prioritymode
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Calendar
+
+/**
+ * Comprehensive JVM smoke & unit test suite covering Priority Mode V7.0 core logic.
+ */
+class PriorityModeSmokeTest {
+
+    @Test
+    fun smoke_quickAddParser_allTokens() {
+        val base = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 28, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val parsed = PriorityLogic.parseQuickAdd("Pay electricity bill tomorrow 5:30pm #bills 15m !high", base)
+        assertEquals("Pay electricity bill", parsed.title)
+        assertEquals(2, parsed.priority)
+        assertEquals("Bills", parsed.category)
+        assertEquals(15, parsed.estimateMinutes)
+        assertTrue(parsed.hasDate)
+        assertEquals("2026-12-29", parsed.planDay)
+
+        val dueCal = Calendar.getInstance().apply { timeInMillis = parsed.dueMillis }
+        assertEquals(17, dueCal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(30, dueCal.get(Calendar.MINUTE))
+    }
+
+    @Test
+    fun smoke_quickAddParser_24hAndInHours() {
+        val base = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 28, 9, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val r1 = PriorityLogic.parseQuickAdd("Client call today 14:45 !med #work 1h", base)
+        assertEquals("Client call", r1.title)
+        assertEquals(1, r1.priority)
+        assertEquals("Work", r1.category)
+        assertEquals(60, r1.estimateMinutes)
+        val c1 = Calendar.getInstance().apply { timeInMillis = r1.dueMillis }
+        assertEquals(14, c1.get(Calendar.HOUR_OF_DAY))
+        assertEquals(45, c1.get(Calendar.MINUTE))
+
+        val r2 = PriorityLogic.parseQuickAdd("Check laundry in 2 hours !low", base)
+        assertEquals("Check laundry", r2.title)
+        assertEquals(0, r2.priority)
+        assertTrue(r2.hasDate)
+        assertEquals(base + 2 * 3_600_000L, r2.dueMillis)
+    }
+
+    @Test
+    fun smoke_expenseParser_upiAndSms() {
+        val sms = "Paid Rs. 1,249.50 to Swiggy Instamart on 28/12/2026 via UPI Ref 436298761234."
+        val parsed = PriorityLogic.parseSharedExpense(sms, todayIso = "2026-12-28")
+        assertNotNull(parsed.amount)
+        assertEquals(1249.50, parsed.amount!!, 0.001)
+        assertEquals("Food", parsed.category)
+        assertEquals("2026-12-28", parsed.dateIso)
+        assertEquals("436298761234", parsed.reference)
+        assertTrue(parsed.title.contains("Swiggy", ignoreCase = true))
+
+        val learned = mapOf("acme cafe" to "Business")
+        val custom = PriorityLogic.parseSharedExpense("₹500.00 paid to Acme Cafe", learnedCategories = learned, todayIso = "2026-12-28")
+        assertEquals(500.0, custom.amount!!, 0.001)
+        assertEquals("Business", custom.category)
+    }
+
+    @Test
+    fun smoke_expenseCsv_quotingAndStructure() {
+        val arr = JSONArray()
+            .put(JSONObject().put("date", "2026-12-28").put("title", "Books, \"Kotlin\"").put("category", "Learning").put("amount", 499.5).put("source", "manual").put("reference", "").put("note", "Line1\nLine2"))
+        val csv = PriorityLogic.exportExpensesCsv(arr)
+        assertTrue(csv.startsWith("Date,Title,Category,Amount,Source,Reference,Note\n"))
+        assertTrue(csv.contains("\"Books, \"\"Kotlin\"\"\""))
+        assertTrue(csv.contains("499.50"))
+    }
+
+    @Test
+    fun smoke_expenseSummary_andBudgets() {
+        val nowCal = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 28, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val rows = JSONArray()
+            .put(JSONObject().put("date", "2026-12-28").put("amount", 500.0).put("category", "Food"))
+            .put(JSONObject().put("date", "2026-12-28").put("amount", 300.0).put("category", "Food"))
+            .put(JSONObject().put("date", "2026-12-10").put("amount", 1200.0).put("category", "Bills"))
+            .put(JSONObject().put("date", "2026-11-20").put("amount", 900.0).put("category", "Travel"))
+
+        val sum = PriorityLogic.summarizeExpenses(rows, nowCal.timeInMillis)
+        assertEquals(800.0, sum.todayTotal, 0.001)
+        assertEquals(800.0, sum.weekTotal, 0.001)
+        assertEquals(2000.0, sum.monthTotal, 0.001)
+        assertEquals(3, sum.monthCount)
+        assertEquals(800.0, sum.categoryTotals["Food"]!!, 0.001)
+
+        assertEquals(PriorityLogic.BudgetState.NONE, PriorityLogic.evaluateBudget("Food", 800.0, 0.0).state)
+        assertEquals(PriorityLogic.BudgetState.OK, PriorityLogic.evaluateBudget("Food", 500.0, 1000.0).state)
+        assertEquals(PriorityLogic.BudgetState.WARNING, PriorityLogic.evaluateBudget("Food", 800.0, 1000.0).state)
+        assertEquals(PriorityLogic.BudgetState.OVER, PriorityLogic.evaluateBudget("Food", 1200.0, 1000.0).state)
+    }
+
+    @Test
+    fun smoke_taskPriorityAndRepeatScheduling() {
+        assertEquals("#F08B83", PriorityLogic.priorityColorHex(2))
+        assertEquals("#E8B65C", PriorityLogic.priorityColorHex(1))
+        assertEquals("#C9F29B", PriorityLogic.priorityColorHex(0))
+        assertEquals("First priority", PriorityLogic.priorityLabel(2))
+        assertEquals("Second priority", PriorityLogic.priorityLabel(1))
+        assertEquals("Third priority", PriorityLogic.priorityLabel(0))
+
+        val now = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 28, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val pastDue = now - 3 * 86_400_000L
+        assertTrue(PriorityLogic.nextDueMillis(pastDue, 1, now) > now)
+        assertTrue(PriorityLogic.nextDueMillis(pastDue, 2, now) > now)
+        assertTrue(PriorityLogic.nextDueMillis(pastDue, 3, now) > now)
+    }
+
+    @Test
+    fun smoke_automationOvernightWindow() {
+        assertTrue(PriorityLogic.isHourInWindow(23, 22, 7))
+        assertTrue(PriorityLogic.isHourInWindow(0, 22, 7))
+        assertTrue(PriorityLogic.isHourInWindow(6, 22, 7))
+        assertFalse(PriorityLogic.isHourInWindow(7, 22, 7))
+        assertFalse(PriorityLogic.isHourInWindow(12, 22, 7))
+        assertTrue(PriorityLogic.isHourInWindow(10, 9, 17))
+        assertFalse(PriorityLogic.isHourInWindow(17, 9, 17))
+    }
+
+    @Test
+    fun smoke_pinSecurity_pbkdf2AndLegacyMigration() {
+        val h1 = PinSecurity.hashPin("4829")
+        val h2 = PinSecurity.hashPin("4829")
+        assertNotEquals("Each PIN hash must use a random salt", h1, h2)
+        assertTrue(PinSecurity.verifyPin("4829", h1))
+        assertFalse(PinSecurity.verifyPin("0000", h1))
+        assertFalse(PinSecurity.isLegacyHash(h1))
+
+        val legacy = PinSecurity.legacySha256("1234")
+        assertTrue(PinSecurity.isLegacyHash(legacy))
+        assertTrue(PinSecurity.verifyPin("1234", legacy))
+        assertFalse(PinSecurity.verifyPin("9999", legacy))
+    }
+
+    @Test
+    fun smoke_wcagContrastOnAccent() {
+        val lime = 0xFFC9F29B.toInt()
+        val navy = 0xFF101827.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val readable = PriorityLogic.readableOn(lime, navy, white)
+        assertEquals(navy, readable)
+        assertTrue(PriorityLogic.contrastRatio(readable, lime) >= 10.0)
+        assertTrue(PriorityLogic.contrastRatio(white, lime) < 2.0)
+    }
+
+    @Test
+    fun smoke_urlValidation_cache_andSafeJson() {
+        assertTrue(PriorityLogic.isValidHttpsUrl("https://api.openai.com/v1/chat/completions"))
+        assertFalse(PriorityLogic.isValidHttpsUrl("http://api.openai.com/v1/chat/completions"))
+        assertFalse(PriorityLogic.isValidHttpsUrl("https://not a valid host"))
+        assertFalse(PriorityLogic.isValidHttpsUrl("https://"))
+
+        assertEquals("cache_m_2026_12_cuddalore_tamil_nadu", PriorityLogic.panchangMonthCacheKey("Cuddalore, Tamil Nadu", 2026, 12))
+        assertEquals("cache_d_2026-12-28_cuddalore_tamil_nadu", PriorityLogic.panchangDayCacheKey("Cuddalore, Tamil Nadu", "2026-12-28"))
+        assertTrue(PriorityLogic.isCacheFresh(1000L, 2000L, 5000L))
+        assertFalse(PriorityLogic.isCacheFresh(1000L, 7000L, 5000L))
+
+        assertEquals(0, PriorityLogic.safeJsonArray("{broken").length())
+        assertEquals(0, PriorityLogic.safeJsonObject("[broken").length())
+    }
+}

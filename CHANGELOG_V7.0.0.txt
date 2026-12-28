@@ -1,0 +1,19 @@
+Priority Mode V7.0.0
+- Fixed high-contrast ink on bright lime accent controls across My Day, Calendar, Focus, and Tamil Calendar (WCAG contrast verified).
+- Added Android 15/16 edge-to-edge WindowInsets handling across MainActivity, BedtimeActivity, and TamilCalendarActivity.
+- Fixed OLED power-saving background being overwritten by launcher_texture.jpg.
+- Fixed BedtimeActivity evening reflection answers saving (persists all fields on Save and onPause) and dark-mode contrast for checkboxes/inputs.
+- Fixed Focus timer bugs: literal \n escape, lost expired sessions, dialog/Activity runnable leaks, and added Stop/+5m actions both in-app and on a live countdown notification.
+- Fixed Calendar priority marker mapping (2=High coral, 1=Medium amber, 0=Low lime) and integrated payment reminders/recurring bills into the Calendar agenda.
+- Added offline Panchangam caching with stale-request guards and unified default location.
+- Fixed Automation Sleep->Normal restoration of power-saving/dim settings.
+- Upgraded Money tab: edit/delete/search expenses, monthly & per-category budgets (80%/100% status), recurring bills/EMIs, sharper UPI/bank share parser with learned merchant categories, CSV export, and donut chart negative-sweep fix.
+- Added Quick Add natural-language parsing (!high/!med/!low, #category, 30m/1h, 24h time, in N hours/minutes).
+- Added Task->Focus linking, Dashboard Essentials Dock, Dashboard Habit check-off pills, Must-Do Top 3 highlight, Mindful Launch Friction pause, and POCO/HyperOS background reliability checklist.
+- Upgraded Explore/Hobbies: fixed Back to Discover, added 5-min Focus/Task conversion, custom hobby edit/delete.
+- Upgraded home-screen widget with + Task and Focus quick actions and active Focus countdown.
+- Upgraded PIN hashing to salted PBKDF2-HMAC-SHA256 with transparent legacy SHA-256 migration, set allowBackup="false", hardened JSON reads and Online AI HTTPS/errorStream handling.
+- Added OnBackPressedCallback (sub-tabs return to Dashboard; Home stays anchored).
+- Extracted PriorityLogic.kt, MoneySupport.kt, and FocusSupport.kt modules; removed stale root V6.4.0 build-apk.yml and dead settingsDialog().
+- Added PriorityModeSmokeTest.kt JVM unit & smoke test suite and updated GitHub Actions CI to run tests before building and support optional release signing.
+- Version: 7.0.0 (versionCode 700). Package ID preserved: com.photoai.prioritymode.

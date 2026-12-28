@@ -1,86 +1,166 @@
-name: Priority Mode V6.5.1 Build
+name: Priority Mode V7.0.0 Build
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     paths:
-      - 'PriorityMode_V6.5.1_Complete.zip'
+      - 'app/**'
+      - '*.kts'
+      - 'gradle.properties'
+      - 'PriorityMode*Complete*.zip'
       - '.github/workflows/build-apk.yml'
 permissions:
   contents: write
 concurrency:
-  group: priority-mode-v6.5.1-${{ github.ref }}
+  group: priority-mode-v7.0.0-${{ github.ref }}
   cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: android-actions/setup-android@v4
+
       - name: Install Android SDK
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
-      - name: Extract and validate source
+
+      - name: Locate and validate project
         shell: bash
         run: |
           set -euo pipefail
-          test -s PriorityMode_V6.5.1_Complete.zip
-          unzip -q PriorityMode_V6.5.1_Complete.zip -d "$RUNNER_TEMP/priority-mode"
-          PROJECT_DIR="$(dirname "$(find "$RUNNER_TEMP/priority-mode" -name settings.gradle.kts -print -quit)")"
-          test -n "$PROJECT_DIR"
+          ROOT="$GITHUB_WORKSPACE"
+          PROJECT_DIR=""
+
+          # First support a complete Android project checked directly into the repository.
+          if [[ -f "$ROOT/settings.gradle.kts" && -f "$ROOT/app/build.gradle.kts" ]]; then
+            PROJECT_DIR="$ROOT"
+          else
+            # Otherwise locate the newest versioned Complete ZIP (also accepts suffixed uploads).
+            ZIP_FILE="$(find "$ROOT" -maxdepth 2 -type f -iname 'PriorityMode*Complete*.zip' -printf '%T@ %p\n' | sort -nr | head -n1 | cut -d' ' -f2-)"
+            if [[ -z "$ZIP_FILE" ]]; then
+              echo "::error::No Android project found. Commit the project root (settings.gradle.kts + app/build.gradle.kts) or add PriorityMode*Complete.zip to the repository root."
+              find "$ROOT" -maxdepth 3 -type f | sort | head -200
+              exit 1
+            fi
+            echo "Using source archive: $ZIP_FILE"
+            mkdir -p "$RUNNER_TEMP/priority-mode"
+            unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/priority-mode"
+            SETTINGS_FILE="$(find "$RUNNER_TEMP/priority-mode" -type f -name settings.gradle.kts -print -quit)"
+            if [[ -z "$SETTINGS_FILE" ]]; then
+              echo "::error::Could not find settings.gradle.kts inside $ZIP_FILE"
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          fi
+
+          if [[ -z "$PROJECT_DIR" || ! -f "$PROJECT_DIR/app/build.gradle.kts" ]]; then
+            echo "::error::Could not locate app/build.gradle.kts after source discovery."
+            exit 1
+          fi
+
+          echo "Project directory: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          grep -q 'versionCode = 651' "$PROJECT_DIR/app/build.gradle.kts"
-          grep -q 'versionName = "6.5.1"' "$PROJECT_DIR/app/build.gradle.kts"
+
+          grep -q 'versionCode = 700' "$PROJECT_DIR/app/build.gradle.kts"
+          grep -q 'versionName = "7.0.0"' "$PROJECT_DIR/app/build.gradle.kts"
           grep -q 'com.photoai.prioritymode' "$PROJECT_DIR/app/build.gradle.kts"
-          grep -q 'Enable app-switch detection' "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
-          grep -q 'ExpenseDonutView' "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
-          grep -q 'DAILY AGENDA' "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
-          grep -q 'Last 7 days' "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
-          grep -q 'Last 4 weeks' "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
-          grep -q 'Last 6 months' "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
-          grep -q 'YOUR PRIORITIES' "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
-          grep -q 'addDailyTimeline' "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
-          ! grep -R -nE 'READ_SMS|RECEIVE_SMS|BROADCAST_SMS' "$PROJECT_DIR/app/src/main"
-          python3 - "$PROJECT_DIR" <<'PY2'
-          import sys, pathlib, xml.etree.ElementTree as ET
-          root=pathlib.Path(sys.argv[1])
-          for p in (root/'app/src/main').rglob('*.xml'): ET.parse(p)
-          print('All source XML files are well-formed.')
-          PY2
+          test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+          test -f "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
+          ! grep -R -nE 'READ_SMS|RECEIVE_SMS|BROADCAST_SMS|BIND_ACCESSIBILITY_SERVICE|DevicePolicyManager' "$PROJECT_DIR/app/src/main"
+
+          python3 - "$PROJECT_DIR" <<'PY'
+          import pathlib, sys, xml.etree.ElementTree as ET
+          root = pathlib.Path(sys.argv[1])
+          files = list((root / "app/src/main").rglob("*.xml"))
+          for file in files:
+              ET.parse(file)
+          print(f"Validated {len(files)} XML files.")
+          PY
+
+          echo "Source validation passed."
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - name: Build development APK
-        run: gradle --no-daemon -p "$PROJECT_DIR" clean :app:assembleDebug
+
+      - name: Run JVM smoke and unit tests
+        run: gradle --no-daemon -p "$PROJECT_DIR" :app:testDebugUnitTest
+
+      - name: Build APK (signed release if secrets configured, else debug)
+        id: build_apk
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload-key.jks"
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/upload-key.jks"
+            gradle --no-daemon -p "$PROJECT_DIR" clean :app:assembleRelease
+            echo "apk_path=$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=PriorityMode-V7.0.0-release.apk" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=release" >> "$GITHUB_OUTPUT"
+          else
+            gradle --no-daemon -p "$PROJECT_DIR" clean :app:assembleDebug
+            echo "apk_path=$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=PriorityMode-V7.0.0-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=debug" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Verify APK and prepare artifacts
         shell: bash
         run: |
           set -euo pipefail
-          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          APK="${{ steps.build_apk.outputs.apk_path }}"
+          APK_NAME="${{ steps.build_apk.outputs.apk_name }}"
+          SIGNING_MODE="${{ steps.build_apk.outputs.signing_mode }}"
           test -s "$APK"
           mkdir -p release
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='com.photoai.prioritymode' versionCode='651' versionName='6.5.1'"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='com.photoai.prioritymode' versionCode='700' versionName='7.0.0'"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK" | tee release/APK_SIGNATURE_VERIFICATION.txt
-          cp "$APK" release/PriorityMode-V6.5.1-debug.apk
-          cp "$PROJECT_DIR/CHANGELOG_V6.5.1.txt" release/
-          cp "$PROJECT_DIR/README_V6.5.1.md" release/
-          echo 'Development APK uses Android debug signing; not a Play Store release.' > release/SIGNING_STATUS.txt
+          cp "$APK" "release/$APK_NAME"
+          cp "$PROJECT_DIR/CHANGELOG_V7.0.0.txt" release/
+          cp "$PROJECT_DIR/README_V7.0.0.md" release/
+          if [[ "$SIGNING_MODE" == "release" ]]; then
+            echo 'Signed release APK built using repository upload keystore secrets.' > release/SIGNING_STATUS.txt
+          else
+            echo 'Development APK uses Android debug signing; configure ANDROID_KEYSTORE_* secrets for a Play/permanent release APK.' > release/SIGNING_STATUS.txt
+          fi
           (cd release && sha256sum * > SHA256SUMS.txt)
+
       - uses: actions/upload-artifact@v4
         with:
-          name: Priority-Mode-V6.5.1-Development
+          name: Priority-Mode-V7.0.0-APK
           path: release/*
           if-no-files-found: error
           retention-days: 90
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Priority-Mode-V7.0.0-Test-Report
+          path: ${{ env.PROJECT_DIR }}/app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Publish GitHub prerelease
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v6.5.1
-          name: Priority Mode V6.5.1 — Complete Productivity Release
+          tag_name: v7.0.0
+          name: Priority Mode V7.0.0 — Full Upgrade & Smoke Tested Build
           target_commitish: ${{ github.sha }}
-          body_path: ${{ env.PROJECT_DIR }}/CHANGELOG_V6.5.1.txt
+          body_path: ${{ env.PROJECT_DIR }}/CHANGELOG_V7.0.0.txt
           files: release/*
           prerelease: true
           make_latest: false
