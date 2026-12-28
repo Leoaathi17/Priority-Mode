@@ -221,4 +221,60 @@ class PriorityModeSmokeTest {
         assertEquals("2", hits[1].id) // startsWith ("Pay electricity bill") sorted ahead of "Paytm"
         assertEquals("3", hits[2].id)
     }
+
+    @Test
+    fun smoke_v9_themePresets_andContrast() {
+        val presets = com.photoai.prioritymode.v9.AppearanceCatalog.presets
+        assertEquals(8, presets.size)
+        assertEquals(presets.size, presets.map { it.id }.toSet().size)
+        assertTrue(presets.any { it.id == "editorial" && !it.isDark })
+        assertTrue(presets.any { it.id == "oled" && it.isDark })
+        assertTrue(presets.any { it.id == "swiss" && !it.isDark })
+        assertTrue(presets.any { it.id == "zen" && !it.isDark })
+        assertTrue(presets.any { it.id == "espresso" && it.isDark })
+        assertTrue(presets.any { it.id == "leica" && it.isDark })
+
+        // Verify WCAG readable contrast on every preset + accent swatch combination
+        presets.forEach { preset ->
+            val cfg = com.photoai.prioritymode.v9.AppearanceConfig().withPreset(preset)
+            assertTrue(
+                "Accent contrast on ${preset.id} must be >= 4.5",
+                PriorityLogic.contrastRatio(cfg.onAccentArgb.toInt(), cfg.accentArgb.toInt()) >= 4.5
+            )
+        }
+        com.photoai.prioritymode.v9.AppearanceCatalog.accents.forEach { sw ->
+            val cfg = com.photoai.prioritymode.v9.AppearanceConfig(accentArgb = sw.argb)
+            assertTrue(
+                "Accent contrast on ${sw.name} must be >= 4.5",
+                PriorityLogic.contrastRatio(cfg.onAccentArgb.toInt(), cfg.accentArgb.toInt()) >= 4.5
+            )
+        }
+    }
+
+    @Test
+    fun smoke_v9_appearanceConfig_clampingAndFallback() {
+        val low = com.photoai.prioritymode.v9.AppearanceConfig(cornerRadiusDp = 0)
+        val high = com.photoai.prioritymode.v9.AppearanceConfig(cornerRadiusDp = 99)
+        assertEquals(4, low.clampedRadiusDp)
+        assertEquals(28, high.clampedRadiusDp)
+        assertEquals("editorial", com.photoai.prioritymode.v9.AppearanceCatalog.presetById("unknown").id)
+        assertEquals(com.photoai.prioritymode.v9.DialStyle.RING, com.photoai.prioritymode.v9.AppearanceCatalog.parseDial("BAD"))
+        assertEquals(com.photoai.prioritymode.v9.CardStyle.HAIRLINE, com.photoai.prioritymode.v9.AppearanceCatalog.parseCard("BAD"))
+        assertEquals(com.photoai.prioritymode.v9.HeaderStyle.SERIF, com.photoai.prioritymode.v9.AppearanceCatalog.parseHeader("BAD"))
+    }
+
+    @Test
+    fun smoke_v9_onboardingLogic() {
+        assertTrue(com.photoai.prioritymode.v9.OnboardingLogic.shouldShowOnboarding(false))
+        assertFalse(com.photoai.prioritymode.v9.OnboardingLogic.shouldShowOnboarding(true))
+        val items = listOf(
+            com.photoai.prioritymode.v9.OnboardingLogic.PermissionStatus("notif", true, true),
+            com.photoai.prioritymode.v9.OnboardingLogic.PermissionStatus("alarms", true, false),
+            com.photoai.prioritymode.v9.OnboardingLogic.PermissionStatus("usage", false, false)
+        )
+        assertEquals(1 to 2, com.photoai.prioritymode.v9.OnboardingLogic.requiredCount(items))
+        assertFalse(com.photoai.prioritymode.v9.OnboardingLogic.allRequiredGranted(items))
+        val allReq = items.map { if (it.required) it.copy(granted = true) else it }
+        assertTrue(com.photoai.prioritymode.v9.OnboardingLogic.allRequiredGranted(allReq))
+    }
 }

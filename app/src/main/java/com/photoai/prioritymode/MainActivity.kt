@@ -36,13 +36,23 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
 import android.widget.Spinner
+import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
+import androidx.core.view.WindowCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.photoai.prioritymode.v9.AppearanceConfig
+import com.photoai.prioritymode.v9.ExpenseItem
+import com.photoai.prioritymode.v9.PriorityV9App
+import com.photoai.prioritymode.v9.ThemeStore
+import com.photoai.prioritymode.v9.V9Actions
+import com.photoai.prioritymode.v9.V9Snapshot
 import java.util.Calendar
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -266,111 +276,301 @@ class MainActivity : AppCompatActivity() {
         input.requestFocus()
     }
 
+    private var v9UseCompose = true
+    private var v9RefreshSeq = 0
+    private val v9SnapshotState = mutableStateOf(V9Snapshot())
+    private val v9AppearanceState = mutableStateOf(AppearanceConfig())
+    private val appBitmapCache = android.util.LruCache<String, android.graphics.Bitmap>(60)
+
+    private fun cachedAppIconBitmap(pkg: String): android.graphics.Bitmap? {
+        synchronized(appBitmapCache) {
+            appBitmapCache.get(pkg)?.let { return it }
+        }
+        return try {
+            val d = cachedAppIcon(pkg) ?: return null
+            val bmp = d.toBitmap(96, 96)
+            synchronized(appBitmapCache) { appBitmapCache.put(pkg, bmp) }
+            bmp
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun refreshV9Snapshot() {
+        try {
+            val today = Store.today()
+            val allTasks = Store.tasks(this)
+            val dates = Store.dates(this)
+            val expRows = expenseRows()
+            val expSummary = PriorityLogic.summarizeExpenses(expRows)
+            val expenses = mutableListOf<ExpenseItem>()
+            for (i in expRows.length() - 1 downTo 0) {
+                val o = expRows.optJSONObject(i) ?: continue
+                expenses.add(
+                    ExpenseItem(
+                        index = i,
+                        title = o.optString("title", "Expense"),
+                        category = o.optString("category", "Other"),
+                        amount = o.optDouble("amount", 0.0),
+                        date = o.optString("date", "")
+                    )
+                )
+            }
+            val budgets = MoneySupport.budgets(this)
+            val habits = V2Store.habits(this)
+            val habitDoneMap = V2Store.map(this, "habit_done")
+            val doneToday = habits.filter { h ->
+                habitDoneMap[h].orEmpty().split(',').any { it == today }
+            }.toSet()
+
+            val fPrefs = FocusSupport.prefs(this)
+            val now = System.currentTimeMillis()
+            val fActive = fPrefs.getBoolean("active", false) && fPrefs.getLong("end_at", 0L) > now
+            val fRem = if (fActive) ((fPrefs.getLong("end_at", 0L) - now) / 1000L).toInt().coerceAtLeast(0) else 0
+            val fTotal = fPrefs.getLong("duration_seconds", 1500L).toInt().coerceAtLeast(1)
+            val fHistory = fPrefs.getString("history", "").orEmpty().split('|').filter { it.isNotBlank() }
+                .mapNotNull { row ->
+                    val a = row.split(',')
+                    if (a.size < 3) null else Triple(a[0].toLongOrNull() ?: 0L, a[1].toIntOrNull() ?: 0, a[2] == "1")
+                }
+            val todaySec = fHistory.filter { it.third && Store.dayStr(Calendar.getInstance().apply { timeInMillis = it.first }) == today }.sumOf { it.second }
+            val weekSec = fHistory.filter { it.third && it.first >= now - 7L * 86_400_000L }.sumOf { it.second }
+            val streakDaysSet = fHistory.filter { it.third }.map { Store.dayStr(Calendar.getInstance().apply { timeInMillis = it.first }) }.toSet()
+            var streak = 0
+            val cur = Calendar.getInstance()
+            if (Store.dayStr(cur) !in streakDaysSet) cur.add(Calendar.DAY_OF_YEAR, -1)
+            while (Store.dayStr(cur) in streakDaysSet) { streak++; cur.add(Calendar.DAY_OF_YEAR, -1) }
+            val last7 = (6 downTo 0).map { ago ->
+                val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -ago) }
+                val k = Store.dayStr(c)
+                val sec = fHistory.filter { it.third && Store.dayStr(Calendar.getInstance().apply { timeInMillis = it.first }) == k }.sumOf { it.second }
+                DateFormat.format("EEE", c).toString().take(2) to sec
+            }
+            val essentialPkgs = getSharedPreferences("pm_home_essentials", MODE_PRIVATE).getStringSet("packages", emptySet()) ?: emptySet()
+            v9RefreshSeq++
+            v9SnapshotState.value = V9Snapshot(
+                tasks = allTasks,
+                dates = dates,
+                expenses = expenses,
+                expenseSummary = expSummary,
+                monthlyBudgetLimit = budgets["MONTHLY_TOTAL"] ?: 0.0,
+                habits = habits,
+                doneHabitsToday = doneToday,
+                notesCount = V2Store.list(this, "notes").size,
+                shoppingCount = V2Store.list(this, "shopping").size,
+                apps = if (appsLoaded) allAppsCache else emptyList(),
+                selectedAppPkgs = Store.apps(this),
+                hiddenAppPkgs = V2Store.hidden(this),
+                essentialPkgs = essentialPkgs,
+                appGroups = V2Store.appGroups(this),
+                appColumns = V2Store.int(this, "app_cols", 4).coerceIn(3, 5),
+                appsLoaded = appsLoaded,
+                focusActive = fActive,
+                focusRemainingSeconds = fRem,
+                focusTotalSeconds = fTotal,
+                focusTaskTitle = if (fActive) FocusSupport.activeTaskTitle(this) else "",
+                focusMode = V2Store.text(this, "focus_mode", "Normal"),
+                focusCompletedSessions = fPrefs.getInt("successful_sessions", 0),
+                focusTodaySeconds = todaySec,
+                focusWeekSeconds = weekSec,
+                focusStreakDays = streak,
+                focusLast7Days = last7,
+                homeRoleHeld = isPriorityHomeRoleHeld(),
+                usageAccessGranted = hasUsageAccess(),
+                appLockEnabled = securityEnabled(),
+                mindfulPauseEnabled = V2Store.bool(this, "launch_pause_enabled", false),
+                floatingEnabled = Store.bool(this, "floating", false),
+                quietOverrideEnabled = Store.bool(this, "quiet_high_override", false),
+                dataVersion = v9RefreshSeq
+            )
+        } catch (e: Exception) {
+            android.util.Log.e("PriorityMode", "V9 snapshot error", e)
+        }
+    }
+
+    private fun openExploreDialog() {
+        val names = hobbyCatalog.map { "${it.name} · ${it.category}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Explore hobbies & calm breaks")
+            .setItems(names) { _, idx ->
+                val h = hobbyCatalog[idx]
+                AlertDialog.Builder(this)
+                    .setTitle(h.name)
+                    .setMessage("${h.intro}\n\nFirst step: ${h.firstStep}\n\nDid you know: ${h.fact}")
+                    .setPositiveButton("Try for 5 min") { _, _ -> startFocusTimerSeconds(5 * 60, 0L, h.name) }
+                    .setNeutralButton("Add as task") { _, _ -> createQuickTaskFromText("${h.name}: ${h.firstStep} #hobby") }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun buildV9Actions(): V9Actions = V9Actions(
+        onRefresh = { refreshV9Snapshot() },
+        onQuickAddTask = { raw -> createQuickTaskFromText(raw) },
+        onOpenTaskEditor = { task -> taskDialog(task) },
+        onToggleTaskDone = { task ->
+            val list = Store.tasks(this)
+            val idx = list.indexOfFirst { it.id == task.id }
+            if (idx >= 0) {
+                val t = list[idx]
+                t.done = !t.done
+                t.doneAt = if (t.done) System.currentTimeMillis() else 0L
+                Store.save(this, list)
+                refreshV9Snapshot()
+            }
+        },
+        onDeleteTask = { task ->
+            val all = Store.all(this)
+            all.firstOrNull { it.id == task.id }?.deletedAt = System.currentTimeMillis()
+            Store.saveAll(this, all)
+            refreshV9Snapshot()
+        },
+        onPostponeTask = { task ->
+            val list = Store.tasks(this)
+            val t = list.firstOrNull { it.id == task.id }
+            if (t != null) {
+                val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 1) }
+                t.planDay = Store.dayStr(c)
+                if (t.due > 0L) t.due += 86_400_000L
+                Store.save(this, list)
+                Scheduler.schedule(this, t)
+                Toast.makeText(this, "Moved to tomorrow", Toast.LENGTH_SHORT).show()
+                refreshV9Snapshot()
+            }
+        },
+        onStartFocus = { sec, taskId, title -> startFocusTimerSeconds(sec, taskId, title) },
+        onExtendFocus = { mins ->
+            FocusSupport.extendSession(this, mins)
+            Toast.makeText(this, "Extended by $mins minutes", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onStopFocus = {
+            FocusSupport.stopSession(this)
+            focusTimerRunning = false
+            PriorityWidgetProvider.refresh(this)
+            refreshV9Snapshot()
+        },
+        onSetFocusMode = { mode ->
+            Automation.applyMode(this, mode)
+            Toast.makeText(this, "$mode mode active", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onToggleHabit = { habit ->
+            val today = Store.today()
+            val m = V2Store.map(this, "habit_done")
+            val days = m[habit].orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
+            if (today in days) days.remove(today) else days.add(today)
+            if (days.isEmpty()) m.remove(habit) else m[habit] = days.joinToString(",")
+            V2Store.saveMap(this, "habit_done", m)
+            refreshV9Snapshot()
+        },
+        onLaunchApp = { app -> launchApp(app) },
+        onAppInfo = { app ->
+            try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.pkg}"))) } catch (_: Exception) {}
+        },
+        onChooseDrawerApps = { chooseAppsDialog { refreshV9Snapshot() } },
+        onChooseDockApps = { chooseHomeAppsDialog() },
+        onChooseFocusApps = { chooseFocusAppsDialog { refreshV9Snapshot() } },
+        onSaveEssentials = { pkgs ->
+            getSharedPreferences("pm_home_essentials", MODE_PRIVATE).edit().putStringSet("packages", pkgs).apply()
+            refreshV9Snapshot()
+        },
+        onSetAppColumns = { cols ->
+            V2Store.putInt(this, "app_cols", cols.coerceIn(3, 5))
+            refreshV9Snapshot()
+        },
+        onAddExpense = { addExpenseDialog() },
+        onEditExpense = { idx -> MoneySupport.editExpenseDialog(this, idx) { refreshV9Snapshot() } },
+        onManageBudgets = { MoneySupport.manageBudgetsDialog(this) { refreshV9Snapshot() } },
+        onManageRecurring = { MoneySupport.recurringBillsDialog(this) { refreshV9Snapshot() } },
+        onExpenseReminders = { showExpenseReminders() },
+        onSearchExpenses = { MoneySupport.searchAllExpensesDialog(this) { refreshV9Snapshot() } },
+        onImportExpenseShare = { showShareImportHelp() },
+        onExportExpensesCsv = { exportExpensesCsv() },
+        onAddDate = { dateDialog() },
+        onOpenTamilCalendar = { startActivity(Intent(this, TamilCalendarActivity::class.java)) },
+        onTemplates = { templatesDialog() },
+        onSmartPlan = { autoArrangeToday() },
+        onManageHabits = { manageHabits() },
+        onManageNotes = { manageList("notes", "Quick notes") },
+        onManageShopping = { manageList("shopping", "Shopping list") },
+        onOpenExplore = { openExploreDialog() },
+        onOpenAssistant = { V3Hub.show(this) },
+        onExportBackup = { backupExport() },
+        onRestoreBackup = { backupImport() },
+        onToggleFloating = { toggleFloating(!Store.bool(this, "floating", false)) },
+        onLauncherModeDialog = { launcherModeDialog() },
+        onRequestHomeRole = { requestPriorityHomeRole() },
+        onBedtimeDialog = { bedtimeSettingsDialog() },
+        onReminderSettingsDialog = { reminderSettingsDialog() },
+        onAutomationDialog = { automationDialog() },
+        onLauncherProfilesDialog = { launcherProfilesDialog() },
+        onDistractionDialog = { distractionControlsDialog() },
+        onAppSecurityDialog = { appSecuritySettings() },
+        onProtectAppsDialog = { protectAppsDialog() },
+        onUsageLimitsDialog = { usageLimitsDialog() },
+        onPermissionsDialog = { permissionsDialog() },
+        onAdvancedSettingsDialog = { advancedSettingsDialog() },
+        onOpenUsageSettings = {
+            try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+            catch (_: Exception) { Toast.makeText(this, "Open Settings → Apps → Special app access → Usage access", Toast.LENGTH_LONG).show() }
+        },
+        onGetAppIconBitmap = { pkg -> cachedAppIconBitmap(pkg) }
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(androidx.appcompat.R.style.Theme_AppCompat_NoActionBar)
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (selectedTab != "home") {
-                    selectedTab = "home"
-                    if (::searchField.isInitialized) {
-                        searchField.text?.clear()
-                        searchField.visibility = View.GONE
+        val initialAppearance = ThemeStore.load(this)
+        v9AppearanceState.value = initialAppearance
+        val showOnboarding = !ThemeStore.isOnboardingDone(this)
+        refreshV9Snapshot()
+        val actions = buildV9Actions()
+
+        setContent {
+            PriorityV9App(
+                snap = v9SnapshotState.value,
+                appearance = v9AppearanceState.value,
+                startInOnboarding = showOnboarding,
+                actions = actions,
+                onAppearanceChange = { next ->
+                    v9AppearanceState.value = next
+                    ThemeStore.save(this, next)
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !next.preset.isDark
+                        isAppearanceLightNavigationBars = !next.preset.isDark
                     }
-                    render()
-                }
-            }
-        })
-
-        val pal = Look.p(this)
-        val shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(24))
-        }
-        content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-
-        searchField = EditText(this).apply {
-            hint = "Search selected apps"
-            inputType = InputType.TYPE_CLASS_TEXT
-            setSingleLine()
-        }.also { soft(it) }
-        searchField.doAfterTextChanged { showSearch(it?.toString().orEmpty().trim()) }
-        page.addView(results)
-        page.addView(content)
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            addView(page)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-        val nav = buildBottomNav()
-
-        // Persistent V8.0.0 header: app/screen title on left, Search / Quick-Add (+) / Settings icons on right.
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(6), dp(12), dp(6))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
-        }
-        topBarTitle = tv("Priority Mode", 18f, true).apply {
-            setTextColor(pal.text)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val searchBtn = iconBtn(R.drawable.ic_action_search, pal.text, "Global search") {
-            globalSearchDialog()
-        }
-        val addBtn = iconBtn(R.drawable.ic_action_add, pal.onAccent, "Quick capture") {
-            AppDialogs.showQuickCapture(
-                this,
-                onQuickTask = { raw -> createQuickTaskFromText(raw) },
-                onOpenTaskEditor = { taskDialog(null) },
-                onAddExpense = { addExpenseDialog() },
-                onStartFocus = { sec -> selectedTab = "focus"; focusSubTab = 0; startFocusTimerSeconds(sec) },
-                onAddNote = { manageList("notes", "Quick notes") }
+                },
+                onFinishOnboarding = {
+                    ThemeStore.setOnboardingDone(this, true)
+                    refreshV9Snapshot()
+                },
+                isHomeRoleHeld = { isPriorityHomeRoleHeld() },
+                hasUsageAccess = { hasUsageAccess() }
             )
-        }.apply {
-            background = rounded(pal.accent, dp(20).toFloat())
         }
-        val settingsBtn = iconBtn(R.drawable.ic_action_settings, pal.text, "Open settings") {
-            selectedTab = "settings"
-            render()
-        }
-        topBar.addView(topBarTitle)
-        topBar.addView(searchBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) })
-        topBar.addView(addBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) })
-        topBar.addView(settingsBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
 
-        shell.addView(topBar)
-        shell.addView(scroll)
-        searchField.background = roundedBordered(pal.card, dp(20).toFloat(), pal.border, dp(1))
-        searchField.setPadding(dp(16), dp(8), dp(16), dp(8))
-        searchField.visibility = View.GONE
-        shell.addView(searchField, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
-            setMargins(dp(12), dp(4), dp(12), dp(2))
-        })
-        shell.addView(nav)
-        setContentView(shell)
-        applySaverLook(shell)
-        applyEdgeToEdgeInsets(shell)
-        if (!Store.bool(this, "saver", false)) {
-            shell.background = getDrawable(R.drawable.launcher_texture)
-        }
-        if (securityEnabled()) { securityUnlockedThisForeground = false; showAppUnlock() }
-
-        // Render first frame immediately; defer app scanning, icon caching & background sync off cold-start critical path.
         window.decorView.post {
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = !initialAppearance.preset.isDark
+                isAppearanceLightNavigationBars = !initialAppearance.preset.isDark
+            }
+            if (securityEnabled()) { securityUnlockedThisForeground = false; showAppUnlock() }
+
             Thread({
                 val loaded = try { launchableApps() } catch (_: Exception) { emptyList() }
                 val essentialPkgs = getSharedPreferences("pm_home_essentials", MODE_PRIVATE)
                     .getStringSet("packages", emptySet()) ?: emptySet()
-                loaded.filter { it.pkg in essentialPkgs }.take(10).forEach { cachedAppIcon(it.pkg) }
+                loaded.filter { it.pkg in essentialPkgs }.take(10).forEach { cachedAppIconBitmap(it.pkg) }
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
                         allAppsCache = loaded
                         appsLoaded = true
-                        if (selectedTab == "home" || selectedTab == "apps") render()
+                        refreshV9Snapshot()
                     }
                 }
 
@@ -814,6 +1014,10 @@ class MainActivity : AppCompatActivity() {
     private fun render() {
         Store.purge(this)
         V2Store.autoCarry(this)
+        if (v9UseCompose) {
+            refreshV9Snapshot()
+            return
+        }
         liveHomeTimerView = null
         liveFocusRing = null
         content.removeAllViews()
