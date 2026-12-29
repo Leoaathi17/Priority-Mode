@@ -312,4 +312,93 @@ class PriorityModeSmokeTest {
         assertTrue(com.photoai.prioritymode.v9.AppearanceCatalog.isBackupStale(1L * 86_400_000L, now))
         assertFalse(com.photoai.prioritymode.v9.AppearanceCatalog.isBackupStale(15L * 86_400_000L, now))
     }
+
+    @Test
+    fun smoke_v101_calendarBadgeParsing() {
+        val monthJson = JSONObject(
+            """
+            {
+              "days": [
+                {
+                  "date": "2026-12-23",
+                  "gregorianDay": 23,
+                  "inMonth": true,
+                  "holiday": "null",
+                  "traditionalDate": { "primary": "மார்கழி 8" },
+                  "markers": [
+                    { "label": "பௌர்ணமி (Full Moon)" },
+                    { "label": "கிருத்திகை" }
+                  ],
+                  "festivals": [{ "name": "Arudra Darisanam" }]
+                },
+                {
+                  "date": "2026-12-08",
+                  "gregorianDay": 8,
+                  "inMonth": true,
+                  "markers": [{ "label": "Amavasya" }]
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val parsedMonth = com.photoai.prioritymode.v9.CalendarDayMeta.parseMonthJson(monthJson)
+        val full = parsedMonth["2026-12-23"]!!
+        assertEquals("மார்கழி 8", full.tamilDate)
+        assertEquals("", full.holiday)
+        assertEquals(com.photoai.prioritymode.v9.MoonPhase.FULL_MOON, full.moonPhase)
+        assertTrue(full.observances.contains("கிருத்திகை"))
+        assertTrue(full.festivals.contains("Arudra Darisanam"))
+        assertTrue(full.hasSpecialMarker)
+
+        val newMoon = parsedMonth["2026-12-08"]!!
+        assertEquals(com.photoai.prioritymode.v9.MoonPhase.NEW_MOON, newMoon.moonPhase)
+
+        val dayJson = JSONObject(
+            """
+            {
+              "cell": {
+                "date": "2026-12-23",
+                "holiday": "Sample Holiday"
+              },
+              "panchang": {
+                "vara": { "value": "புதன்" },
+                "tithi": { "value": "பௌர்ணமி" },
+                "nakshatra": { "value": "திருவாதிரை" }
+              },
+              "windows": [
+                { "id": "rahu", "label": "Rahu Kalam", "start": { "local": "12:00" }, "end": { "local": "13:30" } },
+                { "id": "nalla", "label": "Nalla Neram", "start": { "local": "09:15" }, "end": { "local": "10:15" } }
+              ]
+            }
+            """.trimIndent()
+        )
+        val parsedDay = com.photoai.prioritymode.v9.CalendarDayMeta.parseDayJson(dayJson, "2026-12-23")!!
+        val merged = com.photoai.prioritymode.v9.CalendarDayMeta.mergeBadges(full, parsedDay)
+        assertEquals("Sample Holiday", merged.holiday)
+        assertTrue(merged.isApiHoliday)
+        assertEquals("புதன்", merged.vara)
+        assertEquals("திருவாதிரை", merged.nakshatra)
+        assertEquals(2, merged.panchangWindows.size)
+
+        // Yearly ImportantDate and recurring bill matching
+        val bdayCal = java.util.Calendar.getInstance().apply { set(1995, java.util.Calendar.DECEMBER, 23, 9, 0, 0) }
+        val imp = listOf(ImportantDate(1L, "Amma Birthday", 0, bdayCal.timeInMillis, true))
+        val bills = listOf(com.photoai.prioritymode.v9.RecurringBillItem(10L, "Broadband", 799.0, "Bills", 23))
+        val resolved = com.photoai.prioritymode.v9.CalendarDayMeta.badgeForDate("2026-12-23", mapOf("2026-12-23" to merged), imp, bills)
+        assertTrue(resolved.importantDates.contains("Amma Birthday"))
+        assertTrue(resolved.recurringBills.contains("Broadband"))
+    }
+
+    @Test
+    fun smoke_v101_fixedHolidayFallback() {
+        assertEquals("Republic Day", com.photoai.prioritymode.v9.CalendarDayMeta.fixedHolidayFor("2027-01-26"))
+        assertEquals("Tamil New Year (Puthandu)", com.photoai.prioritymode.v9.CalendarDayMeta.fixedHolidayFor("2027-04-14"))
+        assertEquals("Independence Day", com.photoai.prioritymode.v9.CalendarDayMeta.fixedHolidayFor("2027-08-15"))
+        assertEquals("Christmas Day", com.photoai.prioritymode.v9.CalendarDayMeta.fixedHolidayFor("2026-12-25"))
+        assertEquals("", com.photoai.prioritymode.v9.CalendarDayMeta.fixedHolidayFor("2026-12-29"))
+        val badge = com.photoai.prioritymode.v9.CalendarDayMeta.badgeForDate("2026-12-25", emptyMap(), emptyList(), emptyList())
+        assertTrue(badge.isHoliday)
+        assertFalse(badge.isApiHoliday)
+    }
 }
+

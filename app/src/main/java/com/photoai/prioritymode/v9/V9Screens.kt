@@ -939,7 +939,7 @@ fun MoreScreen(
         Triple("Habits", "${snap.habits.size} tracked", Icons.Rounded.TrackChanges to onOpenHabits),
         Triple("Notes", "${snap.notes.size} saved", Icons.AutoMirrored.Rounded.StickyNote2 to onOpenNotes),
         Triple("Shopping", "${snap.shopping.size} items", Icons.Rounded.ShoppingBag to onOpenShopping),
-        Triple("Tamil Cal", "Panchangam", Icons.Rounded.CalendarMonth to actions.onOpenTamilCalendar),
+        Triple("Calendar", "Month & timeline", Icons.Rounded.CalendarMonth to actions.onOpenTamilCalendar),
         Triple("Backup", if (backupStale) "Backup due" else "Encrypted OK", Icons.Rounded.Backup to actions.onExportBackup),
         Triple("Settings", "Privacy & system", Icons.Rounded.Settings to onOpenSettings)
     )
@@ -1058,7 +1058,7 @@ fun SettingsScreen(
             }
         }
         item {
-            Text("Priority Mode V10.0.0 · Privacy-first · Zero SMS or Accessibility access", fontSize = 11.sp, color = c.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            Text("Priority Mode V10.1.0 · Privacy-first · Zero SMS or Accessibility access", fontSize = 11.sp, color = c.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         }
     }
 }

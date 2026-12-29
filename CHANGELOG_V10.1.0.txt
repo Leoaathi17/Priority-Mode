@@ -1,0 +1,56 @@
+Priority Mode V10.1.0 — Unified Calendar, Holidays, Moon Phases & Day Timeline
+================================================================================
+
+Version: 10.1.0 (versionCode 1010)
+Package: com.photoai.prioritymode
+Target / Compile SDK: 36 (Min SDK 23)
+Release Date: 2026-12-29
+
+Highlights
+----------
+1. Unified Calendar Tab (Plan -> Calendar)
+   - Combined the full Monthly Calendar grid, Tamil Panchangam details, and the
+     Structured-style vertical day timeline into a single theme-synced Compose screen.
+   - More -> Calendar now opens the unified Calendar tab directly.
+   - Legacy TamilCalendarActivity now redirects straight to Plan -> Calendar so
+     existing shortcuts or intents never land on the old split screen.
+
+2. Special Day Markers (Month Grid & 7-Day Strip)
+   - Holidays: red/coral highlight tint, bold date number, and corner/dot marker
+     (live fatcalendar.com holidays plus fixed Indian/Tamil holiday fallback offline).
+   - Full Moon Day (பௌர்ணமி / Purnima): filled golden-amber moon marker.
+   - No Moon Day (அமாவாசை / Amavasya): crisp outlined slate moon marker.
+   - Festivals & Observances: teal dot (from fatcalendar.com festivals & markers,
+     including Ekadashi, Pradosham, Sashti, Krithigai, Chaturthi, etc.).
+   - Important Dates: violet dot (from Store.dates(), respecting yearly recurrence).
+   - Recurring Bills: amber dot (from Money recurring bills matching day of month).
+   - Tasks: theme accent dot for open/scheduled tasks.
+   - Clear color-coded legend right underneath the month grid.
+
+3. Day Highlights & Panchangam Card
+   - Displays Tamil date, weekday (Vara), Tithi, Nakshatra, holiday pill, moon day
+     pill, festivals, observances, saved important dates, and recurring bills.
+   - Expandable Panchangam timings (Nalla Neram, Rahu Kalam, Yama Gandam, Gulikai).
+   - In-app Material 3 Location Switcher sheet (quick chips for Cuddalore, Chennai,
+     Coimbatore, Madurai, Tiruchirappalli, Salem, Puducherry + custom town/city).
+   - Offline caching via existing pm_tamil_calendar SharedPreferences keys with
+     12-hour freshness TTL and clean offline retry banner.
+
+4. Performance & Polish
+   - Precomputed visible-month and 7-day-strip badge maps outside cell loops so
+     the live 1-second timeline countdown tick stays silky smooth.
+   - Fixed AutoMirrored Compose icon deprecations (ReceiptLong, DirectionsRun).
+   - Updated Global Search shortcut wording to Calendar & Timeline.
+
+Privacy & Compatibility
+-----------------------
+- Zero SMS, Accessibility, or DeviceAdmin permissions.
+- android:allowBackup="false" preserved.
+- Existing V1-V10 SharedPreferences stores, cached Tamil calendar data, and
+  encrypted backups remain fully compatible.
+
+Verification
+------------
+- JVM unit & smoke tests: 20/20 passed (added CalendarDayMeta JSON parsing,
+  yearly ImportantDate / recurring bill matching, and fixed holiday fallback tests).
+- Local Gradle debug build + aapt badging + apksigner verification passed.

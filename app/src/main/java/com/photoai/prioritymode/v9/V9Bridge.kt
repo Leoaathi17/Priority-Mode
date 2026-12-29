@@ -68,6 +68,10 @@ data class V9Snapshot(
     val mindfulPauseEnabled: Boolean = false,
     val floatingEnabled: Boolean = false,
     val quietOverrideEnabled: Boolean = false,
+    val calendarPlace: String = "Cuddalore, Tamil Nadu",
+    val calendarBadges: Map<String, CalendarDayBadge> = emptyMap(),
+    val calendarLoading: Boolean = false,
+    val calendarOfflineNotice: Boolean = false,
     val dataVersion: Int = 0
 )
 
@@ -121,6 +125,9 @@ data class V9Actions(
     val onExportTasksCsv: () -> Unit,
     val onAddDate: () -> Unit,
     val onOpenTamilCalendar: () -> Unit,
+    val onLoadCalendarMonth: (year: Int, month1Based: Int) -> Unit,
+    val onLoadCalendarDay: (dateIso: String) -> Unit,
+    val onChangeCalendarPlace: (place: String) -> Unit,
     val onTemplates: () -> Unit,
     val onSmartPlan: () -> Unit,
     val onSetDailyCapacity: (Int) -> Unit,

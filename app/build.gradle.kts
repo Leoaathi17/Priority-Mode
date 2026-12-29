@@ -12,8 +12,8 @@ android {
         applicationId = "com.photoai.prioritymode"
         minSdk = 23
         targetSdk = 36
-        versionCode = 1000
-        versionName = "10.0.0"
+        versionCode = 1010
+        versionName = "10.1.0"
     }
 
     buildFeatures {

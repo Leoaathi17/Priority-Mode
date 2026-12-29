@@ -284,6 +284,121 @@ class MainActivity : AppCompatActivity() {
     private val v9ShortcutActionState = mutableStateOf<String?>(null)
     private var lastDeletedExpenseJson: org.json.JSONObject? = null
     private val appBitmapCache = android.util.LruCache<String, android.graphics.Bitmap>(60)
+    private var v9CalendarMonthSeq = 0
+    private var v9CalendarDaySeq = 0
+    private val v9CalendarBadgesMap = linkedMapOf<String, com.photoai.prioritymode.v9.CalendarDayBadge>()
+    private var v9CalendarLoadedPlace = ""
+    private var v9CalendarLoading = false
+    private var v9CalendarOfflineNotice = false
+
+    private fun calendarPlace(): String =
+        calendarPrefs.getString("place", "Cuddalore, Tamil Nadu")?.trim().orEmpty().ifBlank { "Cuddalore, Tamil Nadu" }
+
+    private fun fetchCalendarJson(path: String): org.json.JSONObject? = try {
+        val url = java.net.URL("https://fatcalendar.com$path")
+        val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 10000
+            readTimeout = 15000
+            requestMethod = "GET"
+            setRequestProperty("Accept", "application/json")
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        conn.disconnect()
+        if (code in 200..299 && raw.isNotBlank()) org.json.JSONObject(raw) else null
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun loadV9CalendarMonth(year: Int, month1Based: Int) {
+        val place = calendarPlace()
+        if (v9CalendarLoadedPlace != place) {
+            v9CalendarBadgesMap.clear()
+            v9CalendarLoadedPlace = place
+        }
+        val cacheKey = PriorityLogic.panchangMonthCacheKey(place, year, month1Based)
+        val cached = calendarPrefs.getString(cacheKey, null)?.let {
+            try { org.json.JSONObject(it) } catch (_: Exception) { null }
+        }
+        val savedAt = calendarPrefs.getLong("${cacheKey}_at", 0L)
+        if (cached != null) {
+            val parsed = com.photoai.prioritymode.v9.CalendarDayMeta.parseMonthJson(cached)
+            parsed.forEach { (k, v) ->
+                v9CalendarBadgesMap[k] = com.photoai.prioritymode.v9.CalendarDayMeta.mergeBadges(v9CalendarBadgesMap[k], v)
+            }
+            v9CalendarOfflineNotice = false
+            if (PriorityLogic.isCacheFresh(savedAt, System.currentTimeMillis(), 12L * 3600_000L)) {
+                v9CalendarLoading = false
+                refreshV9Snapshot()
+                return
+            }
+        }
+        val seq = ++v9CalendarMonthSeq
+        v9CalendarLoading = true
+        refreshV9Snapshot()
+        val encoded = java.net.URLEncoder.encode(place, "UTF-8")
+        Thread({
+            val result = fetchCalendarJson(
+                "/api/v1/calendar/month?tradition=tamil&variant=thirukanitha&lang=ta&digits=latin&conv=nalla:good&year=$year&month=$month1Based&place=$encoded"
+            )
+            runOnUiThread {
+                if (seq != v9CalendarMonthSeq || isFinishing || isDestroyed) return@runOnUiThread
+                v9CalendarLoading = false
+                if (result != null) {
+                    calendarPrefs.edit()
+                        .putString(cacheKey, result.toString())
+                        .putLong("${cacheKey}_at", System.currentTimeMillis())
+                        .apply()
+                    val parsed = com.photoai.prioritymode.v9.CalendarDayMeta.parseMonthJson(result)
+                    parsed.forEach { (k, v) ->
+                        v9CalendarBadgesMap[k] = com.photoai.prioritymode.v9.CalendarDayMeta.mergeBadges(v9CalendarBadgesMap[k], v)
+                    }
+                    v9CalendarOfflineNotice = false
+                } else if (cached == null) {
+                    v9CalendarOfflineNotice = true
+                }
+                refreshV9Snapshot()
+            }
+        }, "pm-cal-month").start()
+    }
+
+    private fun loadV9CalendarDay(dateIso: String) {
+        val place = calendarPlace()
+        val cacheKey = PriorityLogic.panchangDayCacheKey(place, dateIso)
+        val cached = calendarPrefs.getString(cacheKey, null)?.let {
+            try { org.json.JSONObject(it) } catch (_: Exception) { null }
+        }
+        val savedAt = calendarPrefs.getLong("${cacheKey}_at", 0L)
+        if (cached != null) {
+            com.photoai.prioritymode.v9.CalendarDayMeta.parseDayJson(cached, dateIso)?.let { badge ->
+                v9CalendarBadgesMap[dateIso] = com.photoai.prioritymode.v9.CalendarDayMeta.mergeBadges(v9CalendarBadgesMap[dateIso], badge)
+                refreshV9Snapshot()
+            }
+            if (PriorityLogic.isCacheFresh(savedAt, System.currentTimeMillis(), 12L * 3600_000L)) return
+        }
+        val seq = ++v9CalendarDaySeq
+        val encoded = java.net.URLEncoder.encode(place, "UTF-8")
+        Thread({
+            val result = fetchCalendarJson(
+                "/api/v1/calendar/day?tradition=tamil&variant=thirukanitha&lang=ta&digits=latin&conv=nalla:good&place=$encoded&date=$dateIso"
+            )
+            runOnUiThread {
+                if (seq != v9CalendarDaySeq || isFinishing || isDestroyed) return@runOnUiThread
+                if (result != null) {
+                    calendarPrefs.edit()
+                        .putString(cacheKey, result.toString())
+                        .putLong("${cacheKey}_at", System.currentTimeMillis())
+                        .apply()
+                    com.photoai.prioritymode.v9.CalendarDayMeta.parseDayJson(result, dateIso)?.let { badge ->
+                        v9CalendarBadgesMap[dateIso] = com.photoai.prioritymode.v9.CalendarDayMeta.mergeBadges(v9CalendarBadgesMap[dateIso], badge)
+                        v9CalendarOfflineNotice = false
+                        refreshV9Snapshot()
+                    }
+                }
+            }
+        }, "pm-cal-day").start()
+    }
 
     private fun cachedAppIconBitmap(pkg: String): android.graphics.Bitmap? {
         synchronized(appBitmapCache) { appBitmapCache.get(pkg)?.let { return it } }
@@ -430,6 +545,10 @@ class MainActivity : AppCompatActivity() {
                 mindfulPauseEnabled = V2Store.bool(this, "launch_pause_enabled", false),
                 floatingEnabled = Store.bool(this, "floating", false),
                 quietOverrideEnabled = Store.bool(this, "quiet_high_override", false),
+                calendarPlace = calendarPlace(),
+                calendarBadges = v9CalendarBadgesMap.toMap(),
+                calendarLoading = v9CalendarLoading,
+                calendarOfflineNotice = v9CalendarOfflineNotice,
                 dataVersion = v9RefreshSeq
             )
         } catch (e: Exception) {
@@ -615,7 +734,17 @@ class MainActivity : AppCompatActivity() {
         onExportExpensesCsv = { exportExpensesCsv() },
         onExportTasksCsv = { exportTasksCsvShare() },
         onAddDate = { dateDialog() },
-        onOpenTamilCalendar = { startActivity(Intent(this, TamilCalendarActivity::class.java)) },
+        onOpenTamilCalendar = { v9ShortcutActionState.value = "calendar" },
+        onLoadCalendarMonth = { year, month1 -> loadV9CalendarMonth(year, month1) },
+        onLoadCalendarDay = { dateIso -> loadV9CalendarDay(dateIso) },
+        onChangeCalendarPlace = { place ->
+            calendarPrefs.edit().putString("place", place).apply()
+            v9CalendarBadgesMap.clear()
+            v9CalendarLoadedPlace = place
+            v9CalendarOfflineNotice = false
+            Toast.makeText(this, "Calendar location: $place", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
         onTemplates = { templatesDialog() },
         onSmartPlan = { autoArrangeToday() },
         onSetDailyCapacity = { mins ->

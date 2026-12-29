@@ -365,7 +365,7 @@ fun PriorityV9App(
                     }
                     add(PriorityLogic.SearchEntry("nav:studio", "Shortcut", "Appearance Studio", "Themes, fonts & dials"))
                     add(PriorityLogic.SearchEntry("nav:money", "Shortcut", "Money & Budgets", "Expenses & recurring bills"))
-                    add(PriorityLogic.SearchEntry("nav:timeline", "Shortcut", "Day Timeline", "Structured vertical calendar"))
+                    add(PriorityLogic.SearchEntry("nav:timeline", "Shortcut", "Calendar & Timeline", "Month, holidays, moon days & schedule"))
                     add(PriorityLogic.SearchEntry("nav:insights", "Shortcut", "Insights & Assistant", "Capacity & smart suggestions"))
                     add(PriorityLogic.SearchEntry("nav:wizard", "Shortcut", "Permissions Wizard", "Review app permissions"))
                 }
