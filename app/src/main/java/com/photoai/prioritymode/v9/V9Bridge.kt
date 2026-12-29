@@ -134,6 +134,7 @@ data class V9Actions(
     val onRestoreLastDeletedExpense: () -> Unit,
     val onSaveBudget: (key: String, limit: Double) -> Unit,
     val onAddRecurringBill: (title: String, amount: Double, category: String, dayOfMonth: Int) -> Unit,
+    val onUpdateRecurringBill: (id: Long, title: String, amount: Double, category: String, dayOfMonth: Int) -> Unit,
     val onDeleteRecurringBill: (Long) -> Unit,
     val onMarkBillPaid: (RecurringBillItem) -> Unit,
     val onExpenseReminders: () -> Unit,

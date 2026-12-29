@@ -622,7 +622,58 @@ class PriorityModeSmokeTest {
         // Snooze suppresses auto-prompt until expiry
         assertFalse(com.photoai.prioritymode.v9.RecurringCheckInLogic.shouldAutoPrompt("", now + 5000L, "2026-12", now, true))
     }
+
+    @Test
+    fun smoke_v13_moneyPlannerAndAutoPlan() {
+        val bills = listOf(
+            com.photoai.prioritymode.v9.RecurringBillItem(1L, "Home Rent", 18000.0, "Rent", 5),
+            com.photoai.prioritymode.v9.RecurringBillItem(2L, "Car EMI", 12000.0, "Bills", 15),
+            com.photoai.prioritymode.v9.RecurringBillItem(3L, "Broadband", 800.0, "Bills", 20)
+        )
+        val expenses = listOf(
+            // Paid Rent in Dec
+            com.photoai.prioritymode.v9.ExpenseItem(0, "Home Rent", "Rent", 18000.0, "2026-12-05"),
+            // Flexible food spends in Dec
+            com.photoai.prioritymode.v9.ExpenseItem(1, "Swiggy", "Food", 600.0, "2026-12-08"),
+            com.photoai.prioritymode.v9.ExpenseItem(2, "DMart", "Food", 2400.0, "2026-12-10"),
+            // Older month spend (must NOT leak into Dec total!)
+            com.photoai.prioritymode.v9.ExpenseItem(3, "Flight", "Travel", 8500.0, "2026-11-22")
+        )
+        val decSnap = com.photoai.prioritymode.v9.MoneyPlanner.buildMonthSnapshot(
+            allExpenses = expenses,
+            recurringBills = bills,
+            monthlyBudget = 50000.0,
+            categoryBudgets = mapOf("Food" to 5000.0),
+            monthlyIncome = 80000.0,
+            monthKey = "2026-12",
+            todayIso = "2026-12-11"
+        )
+        // Strictly Dec only: 18000 + 600 + 2400 = 21000
+        assertEquals(21000.0, decSnap.totalSpent, 0.01)
+        assertEquals(3, decSnap.entries.size)
+        assertEquals(1, decSnap.paidFixedCount)
+        assertEquals(3, decSnap.totalFixedCount)
+        // Unpaid EMIs = Car EMI (12000) + Broadband (800) = 12800
+        assertEquals(12800.0, decSnap.unpaidFixedTotal, 0.01)
+        // Safe daily spend = (50000 - 21000 - 12800) / 20 days left = 810.0/day!
+        assertEquals(810.0, decSnap.safeDailySpend ?: 0.0, 0.1)
+        assertEquals("2026-11", com.photoai.prioritymode.v9.MoneyPlanner.shiftMonth("2026-12", -1))
+
+        val plan = com.photoai.prioritymode.v9.MoneyPlanner.autoPlanMonth(
+            allExpenses = expenses,
+            recurringBills = bills,
+            monthlyIncome = 80000.0,
+            targetSavingsPct = 20,
+            monthKey = "2026-12"
+        )
+        assertEquals(16000.0, plan.targetSavingsAmount, 0.01)
+        assertEquals(30800.0, plan.fixedReservedTotal, 0.01)
+        assertTrue(plan.envelopes.any { it.category == "Rent" && it.suggestedLimit >= 18000.0 })
+        assertTrue(plan.envelopes.any { it.category == "Bills" && it.suggestedLimit >= 12800.0 })
+        assertTrue(plan.recommendedBudgetTotal >= plan.fixedReservedTotal)
+    }
 }
+
 
 
 

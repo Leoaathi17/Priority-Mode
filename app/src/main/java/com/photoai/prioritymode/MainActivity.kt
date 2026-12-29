@@ -874,6 +874,22 @@ class MainActivity : AppCompatActivity() {
             MoneySupport.scheduleNextBillReminder(this, id, "$title (${v9AppearanceState.value.safeCurrency}${amt.toInt()})", day)
             refreshV9Snapshot()
         },
+        onUpdateRecurringBill = { id, title, amt, cat, day ->
+            val arr = MoneySupport.recurringBills(this)
+            val out = org.json.JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optLong("id") == id) {
+                    out.put(org.json.JSONObject().put("id", id).put("title", title).put("amount", amt).put("category", cat).put("day", day))
+                } else {
+                    out.put(o)
+                }
+            }
+            MoneySupport.saveRecurringBills(this, out)
+            MoneySupport.scheduleNextBillReminder(this, id, "$title (${v9AppearanceState.value.safeCurrency}${amt.toInt()})", day)
+            Toast.makeText(this, "Updated $title", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
         onDeleteRecurringBill = { id ->
             val arr = MoneySupport.recurringBills(this)
             val out = org.json.JSONArray()

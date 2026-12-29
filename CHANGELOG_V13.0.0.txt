@@ -1,0 +1,50 @@
+Priority Mode V13.0.0 — Simplified Money Studio & AI Monthly Auto-Planner
+==========================================================================
+
+Version: 13.0.0 (versionCode 1300)
+Package: com.photoai.prioritymode
+Target / Compile SDK: 36 (Min SDK 23)
+Release Date: 2026-12-29
+
+Highlights
+----------
+1. Calm, Sophisticated & Accurate Money Tab (Overview | Auto-Plan | History)
+   - Unified Month Switcher (< December 2026 >) drives every single KPI,
+     category bar, EMI status, sparkbar, and ledger subtotal identically —
+     past-month spends never bleed into the current month's numbers.
+   - Streamlined Overview (4 crisp modules instead of cluttered stacked boxes):
+     1. Hero Spend Card: exact monthly total, budget/income bar, daily rhythm
+        micro-sparkbar, Safe/Day allowance (reserving unpaid EMIs first!), and
+        Fixed EMIs / Flexible / Entries footer.
+     2. Tappable Categories Card: exact spent / cap, count, % share, "Edit caps"
+        link, and tap any category to filter History straight to it.
+     3. Fixed EMIs & Bills Card: unpaid bills shown first, Paid status matching,
+        1-tap "Mark Paid", tap any bill to Edit or Delete, plus Check-In & +Add.
+     4. Compact AI Pulse Strip: Health Score ring, top alert/tip, and 1-tap jump
+        to Auto-Plan.
+
+2. 1-Tap AI Monthly Auto-Planner (Money -> Auto-Plan)
+   - Takes your monthly income (or multi-month baseline) + target savings %
+     (10% / 20% / 30% / 40%), reserves 100% of tracked recurring EMIs/bills
+     first, and generates a clean 4-Envelope visual bar:
+     Fixed | Essentials | Flexible | Savings.
+   - Inline editable per-category envelope caps (- / + Rs 500 step buttons).
+   - 1-tap "Apply Plan" writes the entire month's budget caps directly into
+     MoneySupport.budgets().
+   - Compact pill bar for PDF/Excel Upload, Paste Text, Auto-Tag Other, Check-In
+     EMIs, Share Report, and Export CSV.
+   - Concise anomaly/double-charge alerts, checkable saving tips, and offline
+     Ask Your Spending AI Q&A.
+
+3. Fully Editable Data Everywhere
+   - New RecurringBillEditorSheet: tap any EMI/bill to edit name, amount,
+     category, due day (1-28), or delete — automatically rescheduling its
+     monthly reminder alarm.
+   - Upgraded History Ledger: date-grouped rows with daily totals, search,
+     category chips, Newest / High / Low sort toggle, dynamic subtotal bar, and
+     tap-to-edit ExpenseEditorSheet with Undo delete.
+
+Verification
+------------
+- JVM unit & smoke tests: 26/26 + new MoneyPlanner & Auto-Plan test (27/27).
+- Zero SMS, Accessibility, DeviceAdmin, or storage permissions.

@@ -117,6 +117,8 @@ fun PriorityV9App(
     var showIncomeSheet by remember { mutableStateOf(false) }
     var showRecurringCheckInSheet by remember { mutableStateOf(false) }
     var autoAskedRecurringThisSession by remember { mutableStateOf(false) }
+    var showBillEditorSheet by remember { mutableStateOf(false) }
+    var editingBill by remember { mutableStateOf<RecurringBillItem?>(null) }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -271,6 +273,7 @@ fun PriorityV9App(
                                 onEditExpense = { item -> editingExpense = item; showExpenseSheet = true },
                                 onOpenBudgets = { showBudgetsSheet = true },
                                 onOpenRecurring = { showBillsSheet = true },
+                                onEditRecurringBill = { b -> editingBill = b; showBillEditorSheet = true },
                                 onOpenPasteStatement = { showPasteStatementSheet = true },
                                 onOpenIncomeSheet = { showIncomeSheet = true },
                                 onOpenRecurringCheckIn = { showRecurringCheckInSheet = true },
@@ -654,6 +657,22 @@ fun PriorityV9App(
                     showRecurringCheckInSheet = false
                 },
                 onDismiss = { showRecurringCheckInSheet = false }
+            )
+        }
+        if (showBillEditorSheet) {
+            RecurringBillEditorSheet(
+                existing = editingBill,
+                currencySymbol = appearance.safeCurrency,
+                onDismiss = { showBillEditorSheet = false },
+                onSave = { id, title, amt, cat, day ->
+                    buzz()
+                    if (id != null) actions.onUpdateRecurringBill(id, title, amt, cat, day)
+                    else actions.onAddRecurringBill(title, amt, cat, day)
+                },
+                onDelete = { id ->
+                    buzz()
+                    actions.onDeleteRecurringBill(id)
+                }
             )
         }
     }
