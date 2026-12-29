@@ -29,8 +29,8 @@ class AppReceiver : BroadcastReceiver() {
                 Store.tasks(c).find { it.id == id && !it.done }?.let { task ->
                     Store.setNagCount(c, id, 0)
                     if (Store.quietAllows(c, task)) {
-                        Notifier.due(c, task)
-                        Beep.play(c, goAsync(), task.priority)
+                        val shouldSound = Notifier.dueCombined(c, task)
+                        if (shouldSound) Beep.play(c, goAsync(), task.priority)
                         Scheduler.scheduleNag(c, id, 0)
                     } else Scheduler.scheduleAfterQuiet(c, task)
                 }
@@ -38,8 +38,8 @@ class AppReceiver : BroadcastReceiver() {
             Scheduler.ACTION_ADVANCE ->
                 Store.tasks(c).find { it.id == id && !it.done }?.let { task ->
                     if (Store.quietAllows(c, task)) {
-                        Notifier.advance(c, task)
-                        Beep.play(c, goAsync(), task.priority)
+                        val shouldSound = Notifier.advanceCombined(c, task)
+                        if (shouldSound) Beep.play(c, goAsync(), task.priority)
                     }
                 }
 
@@ -50,7 +50,7 @@ class AppReceiver : BroadcastReceiver() {
                     if (count < 8) {
                         if (Store.quietAllows(c, task)) {
                             Notifier.nag(c, task, count)
-                            Beep.play(c, goAsync(), task.priority)
+                            if (Notifier.claimSoundSlot(c, "nag")) Beep.play(c, goAsync(), task.priority)
                             Store.setNagCount(c, id, count + 1)
                             Scheduler.scheduleNag(c, id, count + 1)
                         } else Scheduler.scheduleAfterQuiet(c, task)
@@ -63,12 +63,39 @@ class AppReceiver : BroadcastReceiver() {
                 Store.setNagCount(c, id, 0)
                 Store.resetPostpone(c, id)
                 Notifier.cancel(c, Notifier.nid(id))
+                Notifier.cancel(c, Notifier.COMBINED_DUE_ID)
+                Notifier.clearDueBatch(c)
+            }
+
+            Scheduler.ACTION_DONE_ALL -> {
+                val ids = i.getLongArrayExtra("ids") ?: Notifier.activeDueBatchIds(c)
+                ids.forEach { tid ->
+                    TaskOps.complete(c, tid)
+                    Store.setNagCount(c, tid, 0)
+                    Store.resetPostpone(c, tid)
+                    Notifier.cancel(c, Notifier.nid(tid))
+                }
+                Notifier.cancel(c, Notifier.COMBINED_DUE_ID)
+                Notifier.clearDueBatch(c)
             }
 
             Scheduler.ACTION_SNOOZE -> {
                 Scheduler.snooze(c, id)
                 Store.setNagCount(c, id, 0)
                 Notifier.cancel(c, Notifier.nid(id))
+                Notifier.cancel(c, Notifier.COMBINED_DUE_ID)
+                Notifier.clearDueBatch(c)
+            }
+
+            Scheduler.ACTION_SNOOZE_ALL -> {
+                val ids = i.getLongArrayExtra("ids") ?: Notifier.activeDueBatchIds(c)
+                ids.forEach { tid ->
+                    Scheduler.snooze(c, tid)
+                    Store.setNagCount(c, tid, 0)
+                    Notifier.cancel(c, Notifier.nid(tid))
+                }
+                Notifier.cancel(c, Notifier.COMBINED_DUE_ID)
+                Notifier.clearDueBatch(c)
             }
 
             Scheduler.ACTION_POSTPONE -> {
@@ -111,6 +138,7 @@ class BootReceiver : BroadcastReceiver() {
         Store.tasks(c).filter { !it.done && it.due > 0L && it.due < System.currentTimeMillis() }
             .forEach { Store.addMissed(c, it.id) }
         Scheduler.rescheduleAll(c)
+        try { if (WaterReminder.state(c).enabled) WaterReminder.scheduleNext(c) } catch (_: Exception) {}
         // Restore locally scheduled expense/payment reminders after reboot or app update.
         try {
             val rows = org.json.JSONArray(c.getSharedPreferences("pm_expenses", Context.MODE_PRIVATE).getString("entries", "[]") ?: "[]")

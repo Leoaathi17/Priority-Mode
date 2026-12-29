@@ -112,6 +112,9 @@ fun PriorityV9App(
     var showDockPicker by remember { mutableStateOf(false) }
     var showInsightsSheet by remember { mutableStateOf(false) }
     var showPasteStatementSheet by remember { mutableStateOf(false) }
+    var showWaterSheet by remember { mutableStateOf(false) }
+    var showRemindersSheet by remember { mutableStateOf(false) }
+    var showIncomeSheet by remember { mutableStateOf(false) }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -227,6 +230,7 @@ fun PriorityV9App(
                                 onQuickLogExpense = { editingExpense = null; showExpenseSheet = true },
                                 onChooseDockApps = { showDockPicker = true },
                                 onToggleHideBalances = { onAppearanceChange(appearance.copy(hideBalances = !appearance.hideBalances)) },
+                                onOpenWater = { showWaterSheet = true },
                                 onEditTask = { t -> editingTask = t; taskPrefillDay = t.planDay.ifBlank { Store.today() }; taskPrefillStartMin = null; taskPrefillDurMin = null; showTaskSheet = true },
                                 onHaptic = ::buzz
                             )
@@ -262,7 +266,8 @@ fun PriorityV9App(
                                 onEditExpense = { item -> editingExpense = item; showExpenseSheet = true },
                                 onOpenBudgets = { showBudgetsSheet = true },
                                 onOpenRecurring = { showBillsSheet = true },
-                                onOpenPasteStatement = { showPasteStatementSheet = true }
+                                onOpenPasteStatement = { showPasteStatementSheet = true },
+                                onOpenIncomeSheet = { showIncomeSheet = true }
                             )
                             V9Route.FOCUS -> FocusScreen(snap, actions)
                             V9Route.MORE -> MoreScreen(
@@ -275,13 +280,16 @@ fun PriorityV9App(
                                 onOpenHabits = { showHabitsSheet = true },
                                 onOpenNotes = { showNotesSheet = true },
                                 onOpenShopping = { showShoppingSheet = true },
-                                onOpenInsights = { showInsightsSheet = true }
+                                onOpenInsights = { showInsightsSheet = true },
+                                onOpenWater = { showWaterSheet = true }
                             )
                             V9Route.SETTINGS -> SettingsScreen(
                                 snap = snap,
                                 actions = actions,
                                 onOpenStudio = { route = V9Route.STUDIO },
                                 onOpenOnboarding = { route = V9Route.ONBOARDING },
+                                onOpenWater = { showWaterSheet = true },
+                                onOpenReminders = { showRemindersSheet = true },
                                 onBack = { route = V9Route.MORE }
                             )
                             else -> Unit
@@ -566,6 +574,44 @@ fun PriorityV9App(
                     showPasteStatementSheet = false
                     actions.onParsePastedStatement(raw)
                 }
+            )
+        }
+        if (showWaterSheet) {
+            DrinkWaterSheet(
+                water = snap.waterState,
+                onDismiss = { showWaterSheet = false },
+                onToggleEnabled = { buzz(); actions.onToggleWaterEnabled(it) },
+                onLogGlass = { buzz(); actions.onLogWaterGlass(it) },
+                onResetToday = { buzz(); actions.onResetWaterToday() },
+                onConfigure = { iv, goal, sh, eh -> actions.onConfigureWater(iv, goal, sh, eh) },
+                onPickWaterTone = actions.onPickWaterTone,
+                onResetWaterTone = actions.onResetWaterTone,
+                onTestPopup = { buzz(); actions.onTestWaterPopup() }
+            )
+        }
+        if (showRemindersSheet) {
+            RemindersAndToneSheet(
+                soundEnabled = snap.reminderSoundEnabled,
+                toneMode = snap.reminderToneMode,
+                toneTitle = snap.reminderToneTitle,
+                quietStartLabel = snap.quietStartLabel,
+                quietEndLabel = snap.quietEndLabel,
+                quietHighOverride = snap.quietOverrideEnabled,
+                onDismiss = { showRemindersSheet = false },
+                onToggleSound = { buzz(); actions.onToggleReminderSound(it) },
+                onSelectToneMode = { buzz(); actions.onSelectReminderToneMode(it) },
+                onPickCustomTone = actions.onPickReminderTone,
+                onToggleQuietHigh = { buzz(); actions.onToggleQuietHighOverride(it) },
+                onOpenQuietHoursPicker = { showRemindersSheet = false; actions.onReminderSettingsDialog() },
+                onTestAlert = { buzz(); actions.onTestReminderAlert() }
+            )
+        }
+        if (showIncomeSheet) {
+            MonthlyIncomeSheet(
+                currentIncome = snap.monthlyIncome,
+                currencySymbol = appearance.safeCurrency,
+                onDismiss = { showIncomeSheet = false },
+                onSave = { buzz(); actions.onSaveMonthlyIncome(it) }
             )
         }
     }

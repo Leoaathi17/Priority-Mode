@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -230,6 +231,7 @@ fun HomeScreen(
     onQuickLogExpense: () -> Unit,
     onChooseDockApps: () -> Unit,
     onToggleHideBalances: () -> Unit,
+    onOpenWater: () -> Unit,
     onEditTask: (Task) -> Unit,
     onHaptic: () -> Unit
 ) {
@@ -366,6 +368,35 @@ fun HomeScreen(
                                 Spacer(Modifier.height(2.dp))
                                 Text("${snap.focusStreakDays} day${if (snap.focusStreakDays == 1) "" else "s"}", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = c.text)
                                 Text("$doneToday done today", fontSize = 11.sp, color = c.muted)
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        val waterBlue = if (c.isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+                        PmCard(padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp), onClick = onOpenWater) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Rounded.WaterDrop, null, tint = waterBlue, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        "Water · ${snap.waterState.glassesToday}/${snap.waterState.dailyGoal} glasses",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.text
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        if (snap.waterState.enabled) "Every ${snap.waterState.intervalMinutes}m" else "Popup OFF",
+                                        fontSize = 10.sp,
+                                        color = c.muted
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = waterBlue.copy(alpha = 0.16f),
+                                        onClick = { onHaptic(); actions.onLogWaterGlass(1) }
+                                    ) {
+                                        Text("+1", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = waterBlue, modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp))
+                                    }
+                                }
                             }
                         }
                     }
@@ -925,7 +956,8 @@ fun MoreScreen(
     onOpenHabits: () -> Unit,
     onOpenNotes: () -> Unit,
     onOpenShopping: () -> Unit,
-    onOpenInsights: () -> Unit
+    onOpenInsights: () -> Unit,
+    onOpenWater: () -> Unit
 ) {
     val c = LocalPmColors.current
     val cfg = LocalAppearance.current
@@ -935,6 +967,7 @@ fun MoreScreen(
         Triple("Appearance", cfg.preset.name, Icons.Rounded.Palette to onOpenStudio),
         Triple("Insights", "Score ${snap.intelligence?.productivityScore ?: 0}/100", Icons.Rounded.AutoAwesome to onOpenInsights),
         Triple("Money", formatCurrency(snap.expenseSummary.monthTotal, cfg.safeCurrency, cfg.hideBalances), Icons.Rounded.AccountBalanceWallet to onOpenMoney),
+        Triple("Water", "${snap.waterState.glassesToday}/${snap.waterState.dailyGoal} glasses", Icons.Rounded.WaterDrop to onOpenWater),
         Triple("Permissions", "Setup wizard", Icons.Rounded.Tune to onOpenOnboarding),
         Triple("Habits", "${snap.habits.size} tracked", Icons.Rounded.TrackChanges to onOpenHabits),
         Triple("Notes", "${snap.notes.size} saved", Icons.AutoMirrored.Rounded.StickyNote2 to onOpenNotes),
@@ -977,6 +1010,8 @@ fun SettingsScreen(
     actions: V9Actions,
     onOpenStudio: () -> Unit,
     onOpenOnboarding: () -> Unit,
+    onOpenWater: () -> Unit,
+    onOpenReminders: () -> Unit,
     onBack: () -> Unit
 ) {
     val c = LocalPmColors.current
@@ -1025,9 +1060,11 @@ fun SettingsScreen(
             SectionLabel("FOCUS & PRIVACY")
             Spacer(Modifier.height(6.dp))
             PmCard(padding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
-                SettingRow("Bedtime window & wake-up briefing", onClick = actions.onBedtimeDialog)
+                SettingRow("Drink water popup reminder", if (snap.waterState.enabled) "ON" else "OFF", snap.waterState.enabled, onOpenWater)
                 Box(Modifier.fillMaxWidth().height(1.dp).background(c.border.copy(alpha = 0.6f)))
-                SettingRow("Quiet hours & reminder sound", if (snap.quietOverrideEnabled) "HI OVR" else "STD", snap.quietOverrideEnabled, actions.onReminderSettingsDialog)
+                SettingRow("Combined alerts & tone · ${snap.reminderToneTitle}", if (snap.reminderSoundEnabled) "ON" else "MUTE", snap.reminderSoundEnabled, onOpenReminders)
+                Box(Modifier.fillMaxWidth().height(1.dp).background(c.border.copy(alpha = 0.6f)))
+                SettingRow("Bedtime window & wake-up briefing", onClick = actions.onBedtimeDialog)
                 Box(Modifier.fillMaxWidth().height(1.dp).background(c.border.copy(alpha = 0.6f)))
                 SettingRow("Distraction controls & 5s mindful pause", if (snap.mindfulPauseEnabled) "ON" else "OFF", snap.mindfulPauseEnabled, actions.onDistractionDialog)
                 Box(Modifier.fillMaxWidth().height(1.dp).background(c.border.copy(alpha = 0.6f)))
@@ -1058,7 +1095,7 @@ fun SettingsScreen(
             }
         }
         item {
-            Text("Priority Mode V11.0.0 · Privacy-first · Zero SMS or Accessibility access", fontSize = 11.sp, color = c.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            Text("Priority Mode V12.0.0 · Privacy-first · Zero SMS or Accessibility access", fontSize = 11.sp, color = c.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         }
     }
 }

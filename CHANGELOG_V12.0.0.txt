@@ -1,0 +1,64 @@
+Priority Mode V12.0.0 — Smarter Expense AI, Drink Water Popup & Combined Alerts
+================================================================================
+
+Version: 12.0.0 (versionCode 1200)
+Package: com.photoai.prioritymode
+Target / Compile SDK: 36 (Min SDK 23)
+Release Date: 2026-12-29
+
+Highlights
+----------
+1. Combined Single-Sound Notifications & Custom Notification Tone
+   - When multiple tasks are due at the same time (same minute or 90-second
+     burst window), Priority Mode now merges them into ONE combined InboxStyle
+     notification ("3 tasks due now") and plays the alert sound ONLY ONCE.
+   - Combined notifications include "Mark All Done" and "Snooze All 10m" actions.
+   - Simultaneous 30-minute heads-up and follow-up nag alerts share the same
+     single-sound guard.
+   - Replaced the harsh 3x alarm beep with a single pleasant chime and added a
+     themed "Reminders & Notification Tone" sheet in Settings supporting:
+     System Chime, Soft Beep, Vibrate Only, or any Custom Tone picked from your
+     phone via Android's Ringtone Picker (no storage permission required).
+
+2. Pop-Up Drink Water Reminder
+   - Added a dedicated high-importance heads-up popup notification channel
+     ("Drink water reminders") with vibration, sound, and direct actions:
+     "+1 Glass" and "Snooze 20m".
+   - Full Drink Water bottom sheet accessible from Home, More -> Water, and
+     Settings -> Drink water popup reminder:
+     - Enable/disable popup reminders + Test Popup Now
+     - Daily progress bar (e.g. 4 / 8 glasses) with +1 / -1 / Reset
+     - Intervals: 30m, 45m, 60m, 90m, 120m
+     - Daily goal: 6, 8, 10, 12 glasses
+     - Active hours presets (auto-skips overnight quiet hours)
+     - Separate custom Water Popup Tone picker
+   - Restores scheduled water alarms automatically on reboot/app update and
+     includes pm_water inside encrypted portable backups.
+
+3. Upgraded Expense AI & Better Environment
+   - End-of-Month Spend Forecast & Safe-to-Spend Daily Allowance KPI strip.
+   - Optional Monthly Income tracker (100% local) computing Net Cashflow and
+     Savings Rate % (+ target 20% coaching tip).
+   - Anomaly & Possible Double-Charge Detector (flags identical same-day charges
+     and unusual category spikes >= 2.6x median).
+   - Zero-Spend Days discipline badge.
+   - 1-tap "Auto-Tag" tool re-runs the local AI classifier across existing
+     "Other" ledger entries.
+   - Interactive checkable "How to Control" saving goals checklist (persisted
+     locally in pm_expenses).
+   - "Share Report" button exports a clean formatted Expense AI summary.
+   - Quick "New Only / Select All / Clear" buttons in Statement Import Preview.
+   - Expanded offline AI Q&A ("Forecast", "Anomalies", "Savings rate",
+     "Zero-spend").
+
+Privacy & Compatibility
+-----------------------
+- Zero SMS, Accessibility, DeviceAdmin, or storage permissions.
+- android:allowBackup="false" preserved.
+- Fully compatible with existing V1-V11 SharedPreferences & encrypted backups.
+
+Verification
+------------
+- JVM unit & smoke tests: 25/25 passed (added ReminderBatchLogic coalescing
+  tests and Expense AI anomaly, forecast, income, savings rate, zero-spend &
+  share summary tests).

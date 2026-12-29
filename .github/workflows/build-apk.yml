@@ -1,4 +1,4 @@
-name: Priority Mode V11.0.0 Build
+name: Priority Mode V12.0.0 Build
 on:
   workflow_dispatch:
   push:
@@ -13,7 +13,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: priority-mode-v11.0.0-${{ github.ref }}
+  group: priority-mode-v12.0.0-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -69,8 +69,8 @@ jobs:
           echo "Project directory: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          grep -q 'versionCode = 1100' "$PROJECT_DIR/app/build.gradle.kts"
-          grep -q 'versionName = "11.0.0"' "$PROJECT_DIR/app/build.gradle.kts"
+          grep -q 'versionCode = 1200' "$PROJECT_DIR/app/build.gradle.kts"
+          grep -q 'versionName = "12.0.0"' "$PROJECT_DIR/app/build.gradle.kts"
           grep -q 'com.photoai.prioritymode' "$PROJECT_DIR/app/build.gradle.kts"
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
           test -f "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/MainActivity.kt"
@@ -80,6 +80,9 @@ jobs:
           test -f "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/v9/StatementParser.kt"
           test -f "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/v9/StatementReaderAndroid.kt"
           test -f "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/v9/V11MoneyAiScreen.kt"
+          test -f "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/WaterReminder.kt"
+          test -f "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/v9/ReminderBatchLogic.kt"
+          test -f "$PROJECT_DIR/app/src/main/java/com/photoai/prioritymode/v9/V12Sheets.kt"
           ! grep -R -nE 'READ_SMS|RECEIVE_SMS|BROADCAST_SMS|BIND_ACCESSIBILITY_SERVICE|DevicePolicyManager' "$PROJECT_DIR/app/src/main"
 
           python3 - "$PROJECT_DIR" <<'PY'
@@ -115,12 +118,12 @@ jobs:
             export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/upload-key.jks"
             gradle --no-daemon -p "$PROJECT_DIR" clean :app:assembleRelease
             echo "apk_path=$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
-            echo "apk_name=PriorityMode-V11.0.0-release.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=PriorityMode-V12.0.0-release.apk" >> "$GITHUB_OUTPUT"
             echo "signing_mode=release" >> "$GITHUB_OUTPUT"
           else
             gradle --no-daemon -p "$PROJECT_DIR" clean :app:assembleDebug
             echo "apk_path=$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
-            echo "apk_name=PriorityMode-V11.0.0-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=PriorityMode-V12.0.0-debug.apk" >> "$GITHUB_OUTPUT"
             echo "signing_mode=debug" >> "$GITHUB_OUTPUT"
           fi
 
@@ -133,11 +136,11 @@ jobs:
           SIGNING_MODE="${{ steps.build_apk.outputs.signing_mode }}"
           test -s "$APK"
           mkdir -p release
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='com.photoai.prioritymode' versionCode='1100' versionName='11.0.0'"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='com.photoai.prioritymode' versionCode='1200' versionName='12.0.0'"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK" | tee release/APK_SIGNATURE_VERIFICATION.txt
           cp "$APK" "release/$APK_NAME"
-          cp "$PROJECT_DIR/CHANGELOG_V11.0.0.txt" release/
-          cp "$PROJECT_DIR/README_V11.0.0.md" release/
+          cp "$PROJECT_DIR/CHANGELOG_V12.0.0.txt" release/
+          cp "$PROJECT_DIR/README_V12.0.0.md" release/
           if [[ "$SIGNING_MODE" == "release" ]]; then
             echo 'Signed release APK built using repository upload keystore secrets.' > release/SIGNING_STATUS.txt
           else
@@ -147,7 +150,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Priority-Mode-V11.0.0-APK
+          name: Priority-Mode-V12.0.0-APK
           path: release/*
           if-no-files-found: error
           retention-days: 90
@@ -155,7 +158,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Priority-Mode-V11.0.0-Test-Report
+          name: Priority-Mode-V12.0.0-Test-Report
           path: ${{ env.PROJECT_DIR }}/app/build/reports/tests/testDebugUnitTest
           if-no-files-found: ignore
           retention-days: 30
@@ -163,10 +166,10 @@ jobs:
       - name: Publish GitHub prerelease
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v11.0.0
-          name: Priority Mode V11.0.0 — Localized Expense AI (PDF / Excel / CRED / GPay)
+          tag_name: v12.0.0
+          name: Priority Mode V12.0.0 — Smarter Expense AI, Drink Water Popup & Combined Alerts
           target_commitish: ${{ github.sha }}
-          body_path: ${{ env.PROJECT_DIR }}/CHANGELOG_V11.0.0.txt
+          body_path: ${{ env.PROJECT_DIR }}/CHANGELOG_V12.0.0.txt
           files: release/*
           prerelease: true
           make_latest: false

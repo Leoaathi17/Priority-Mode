@@ -13,11 +13,14 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.RingtoneManager
 import android.media.ToneGenerator
+import android.net.Uri
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import com.photoai.prioritymode.v9.BatchAlertTask
+import com.photoai.prioritymode.v9.ReminderBatchLogic
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -267,6 +270,8 @@ object Scheduler {
     const val ACTION_DATE = "com.photoai.prioritymode.DATE"
     const val ACTION_ADVANCE = "com.photoai.prioritymode.ADVANCE"
     const val ACTION_NAG = "com.photoai.prioritymode.NAG"
+    const val ACTION_DONE_ALL = "com.photoai.prioritymode.DONE_ALL"
+    const val ACTION_SNOOZE_ALL = "com.photoai.prioritymode.SNOOZE_ALL"
     private val DATE_OFFSETS = intArrayOf(30, 7, 1, 0)   // days before the event
 
     private fun piDate(c: Context, id: Long, idx: Int): PendingIntent =
@@ -401,7 +406,138 @@ object Notifier {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
-    fun due(c: Context, t: Task) {
+    private const val BATCH_PREFS = "pm_reminders_batch"
+    const val COMBINED_DUE_ID = 900_001
+    const val COMBINED_ADVANCE_ID = 900_002
+
+    private fun batchPrefs(c: Context) = c.getSharedPreferences(BATCH_PREFS, Context.MODE_PRIVATE)
+
+    private fun loadBatch(c: Context, key: String): List<BatchAlertTask> {
+        val arr = try { JSONArray(batchPrefs(c).getString(key, "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+        val out = mutableListOf<BatchAlertTask>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                BatchAlertTask(
+                    id = o.optLong("id", 0L),
+                    title = o.optString("title", "Task"),
+                    priority = o.optInt("priority", 1),
+                    minuteBucket = o.optString("bucket", "")
+                )
+            )
+        }
+        return out
+    }
+
+    private fun saveBatch(c: Context, key: String, items: List<BatchAlertTask>) {
+        val arr = JSONArray()
+        items.forEach {
+            arr.put(JSONObject().put("id", it.id).put("title", it.title).put("priority", it.priority).put("bucket", it.minuteBucket))
+        }
+        batchPrefs(c).edit().putString(key, arr.toString()).apply()
+    }
+
+    fun activeDueBatchIds(c: Context): LongArray =
+        loadBatch(c, "due_batch").map { it.id }.filter { it > 0L }.distinct().toLongArray()
+
+    fun clearDueBatch(c: Context) {
+        batchPrefs(c).edit().remove("due_batch").apply()
+    }
+
+    /** Returns true ONLY for the first task alert in a minute/90s burst so multiple tasks sound once! */
+    fun claimSoundSlot(c: Context, kind: String = "due"): Boolean {
+        val p = batchPrefs(c)
+        val now = System.currentTimeMillis()
+        val bucket = ReminderBatchLogic.minuteBucket(now)
+        val lastBucket = p.getString("last_sound_bucket_$kind", "").orEmpty()
+        val lastAt = p.getLong("last_sound_at_$kind", 0L)
+        val shouldPlay = ReminderBatchLogic.shouldPlaySound(lastBucket, lastAt, now, bucket)
+        if (shouldPlay) {
+            p.edit()
+                .putString("last_sound_bucket_$kind", bucket)
+                .putLong("last_sound_at_$kind", now)
+                .apply()
+        }
+        return shouldPlay
+    }
+
+    /**
+     * Posts either a single task alert (1 task) or ONE combined InboxStyle alert (2+ tasks due together),
+     * returning true iff the caller should play the single combined notification sound.
+     */
+    fun dueCombined(c: Context, t: Task): Boolean {
+        val now = System.currentTimeMillis()
+        val bucket = ReminderBatchLogic.minuteBucket(now)
+        val incoming = BatchAlertTask(t.id, t.title, t.priority, bucket)
+        val merged = ReminderBatchLogic.mergeBatch(loadBatch(c, "due_batch"), incoming)
+        saveBatch(c, "due_batch", merged)
+        val playSound = claimSoundSlot(c, "due")
+
+        if (merged.size <= 1) {
+            due(c, t, notifId = COMBINED_DUE_ID, silentUpdate = !playSound)
+        } else {
+            val ids = merged.map { it.id }.toLongArray()
+            val doneAllPi = PendingIntent.getBroadcast(
+                c, 900_011,
+                Intent(c, AppReceiver::class.java).setAction(Scheduler.ACTION_DONE_ALL).putExtra("ids", ids),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val snoozeAllPi = PendingIntent.getBroadcast(
+                c, 900_012,
+                Intent(c, AppReceiver::class.java).setAction(Scheduler.ACTION_SNOOZE_ALL).putExtra("ids", ids),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val openPlanPi = PendingIntent.getActivity(
+                c, 900_013,
+                Intent(c, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra("pm_action", "calendar"),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val style = NotificationCompat.InboxStyle()
+                .setBigContentTitle(ReminderBatchLogic.formatCombinedTitle(merged))
+            merged.forEach { style.addLine("• ${it.title}") }
+            val n = NotificationCompat.Builder(c, "due_v3")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(ReminderBatchLogic.formatCombinedTitle(merged))
+                .setContentText(ReminderBatchLogic.formatCombinedSummary(merged))
+                .setStyle(style)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setOnlyAlertOnce(!playSound)
+                .setContentIntent(openPlanPi)
+                .setAutoCancel(true)
+                .addAction(0, "Mark All Done", doneAllPi)
+                .addAction(0, "Snooze All 10m", snoozeAllPi)
+                .build()
+            post(c, COMBINED_DUE_ID, n)
+        }
+        return playSound
+    }
+
+    fun advanceCombined(c: Context, t: Task): Boolean {
+        val now = System.currentTimeMillis()
+        val bucket = ReminderBatchLogic.minuteBucket(now)
+        val merged = ReminderBatchLogic.mergeBatch(loadBatch(c, "adv_batch"), BatchAlertTask(t.id, t.title, t.priority, bucket))
+        saveBatch(c, "adv_batch", merged)
+        val playSound = claimSoundSlot(c, "adv")
+        val title = if (merged.size <= 1) "Coming up in 30 minutes" else "${merged.size} tasks in 30 minutes"
+        val body = if (merged.size <= 1) t.title else merged.take(3).joinToString(" • ") { it.title }
+        val style = NotificationCompat.InboxStyle().setBigContentTitle(title)
+        merged.forEach { style.addLine("• ${it.title}") }
+        val n = NotificationCompat.Builder(c, "due_v3")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(if (merged.size > 1) style else null)
+            .setOnlyAlertOnce(!playSound)
+            .setContentIntent(openMain(c))
+            .setAutoCancel(true)
+            .build()
+        post(c, COMBINED_ADVANCE_ID, n)
+        return playSound
+    }
+
+    fun due(c: Context, t: Task, notifId: Int = nid(t.id), silentUpdate: Boolean = false) {
         fun act(a: String, idx: Int) = PendingIntent.getBroadcast(
             c, nid(t.id) + idx * 10,
             Intent(c, AppReceiver::class.java).setAction(a).putExtra("id", t.id),
@@ -421,13 +557,14 @@ object Notifier {
             .setContentTitle(t.title)
             .setContentText("This task is due now")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setOnlyAlertOnce(silentUpdate)
             .setContentIntent(openMain(c))
             .setAutoCancel(true)
             .addAction(0, "Done", act(Scheduler.ACTION_DONE, 1))
             .addAction(0, "Focus 25m", focusPi)
             .addAction(0, "Snooze", act(Scheduler.ACTION_SNOOZE, 2))
             .build()
-        post(c, nid(t.id), n)
+        post(c, notifId, n)
     }
 
     fun postponeSuggestion(c: Context, t: Task, count: Int) {
@@ -440,13 +577,7 @@ object Notifier {
     }
 
     fun advance(c: Context, t: Task) {
-        val n = NotificationCompat.Builder(c, "due_v3")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Coming up in 30 minutes")
-            .setContentText(t.title)
-            .setContentIntent(openMain(c)).setAutoCancel(true)
-            .build()
-        post(c, nid(t.id) + 1, n)
+        advanceCombined(c, t)
     }
 
     fun nag(c: Context, t: Task, count: Int) {
@@ -547,24 +678,80 @@ object Notifier {
     }
 }
 
-/** Three short beeps on the alarm volume, so reminders are heard even if notification sound is muted. */
+/**
+ * Plays a single pleasant notification chime honoring the user's selected tone:
+ * - "default": Android system notification chime (pleasant & gentle)
+ * - "soft_beep": single short soft beep
+ * - "custom": user-selected Ringtone URI from Android's Ringtone Picker
+ * - "silent": vibrate-only (no audio)
+ */
 object Beep {
+    private fun prefs(c: Context) = c.getSharedPreferences("pm_reminders_batch", Context.MODE_PRIVATE)
+
+    fun toneMode(c: Context): String = prefs(c).getString("tone_mode", "default").orEmpty().ifBlank { "default" }
+    fun toneUri(c: Context): String = prefs(c).getString("tone_uri", "").orEmpty()
+    fun toneTitle(c: Context): String = prefs(c).getString("tone_title", "System Default").orEmpty().ifBlank { "System Default" }
+
+    fun setToneMode(c: Context, mode: String, uri: String = "", title: String = "") {
+        val label = when {
+            title.isNotBlank() -> title
+            mode == "soft_beep" -> "Soft Beep"
+            mode == "silent" -> "Vibrate Only"
+            else -> "System Default"
+        }
+        prefs(c).edit()
+            .putString("tone_mode", mode)
+            .putString("tone_uri", uri)
+            .putString("tone_title", label)
+            .apply()
+    }
+
     fun play(c: Context, pending: BroadcastReceiver.PendingResult? = null, priority: Int = 1) {
         if (!Store.bool(c, "beep", true)) { pending?.finish(); return }
+        val mode = toneMode(c)
+        if (mode == "silent") { pending?.finish(); return }
+
         Thread {
-            val tg = try { ToneGenerator(AudioManager.STREAM_ALARM, 80) } catch (e: Exception) { null }
             try {
-                if (tg != null) {
-                    val tone = when (priority) {
-                        2 -> ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD
-                        0 -> ToneGenerator.TONE_PROP_ACK
-                        else -> ToneGenerator.TONE_PROP_BEEP
+                if (mode == "soft_beep") {
+                    val tg = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75) } catch (_: Exception) { null }
+                    try {
+                        val tone = if (priority == 2) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_PROP_BEEP
+                        tg?.startTone(tone, 180)
+                        Thread.sleep(240)
+                    } finally {
+                        tg?.release()
                     }
-                    repeat(3) { tg.startTone(tone, 180); Thread.sleep(380) }
+                } else {
+                    val rawUri = toneUri(c)
+                    val targetUri: Uri? = if (mode == "custom" && rawUri.isNotBlank()) {
+                        try { Uri.parse(rawUri) } catch (_: Exception) { null }
+                    } else {
+                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                    }
+                    val ringtone = targetUri?.let {
+                        try { RingtoneManager.getRingtone(c, it) } catch (_: Exception) { null }
+                    } ?: try {
+                        RingtoneManager.getRingtone(c, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+                    } catch (_: Exception) { null }
+
+                    if (ringtone != null) {
+                        if (Build.VERSION.SDK_INT >= 21) {
+                            ringtone.audioAttributes = AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        }
+                        ringtone.play()
+                        Thread.sleep(1600)
+                    } else {
+                        val tg = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70) } catch (_: Exception) { null }
+                        try { tg?.startTone(ToneGenerator.TONE_PROP_BEEP, 180); Thread.sleep(240) }
+                        finally { tg?.release() }
+                    }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
             } finally {
-                tg?.release()
                 pending?.finish()
             }
         }.start()

@@ -76,6 +76,14 @@ data class ControlTip(
     val category: String = ""
 )
 
+data class SpendAnomaly(
+    val title: String,
+    val detail: String,
+    val amount: Double,
+    val dateIso: String,
+    val isPossibleDuplicate: Boolean
+)
+
 data class ExpenseAiReport(
     val totalEntries: Int,
     val totalAnalyzedSpend: Double,
@@ -94,11 +102,19 @@ data class ExpenseAiReport(
     val annualRecurringTotal: Double,
     val potentialMonthlySaving: Double,
     val recommendedTotalBudget: Double,
+    val monthlyIncome: Double = 0.0,
+    val netCashflow: Double = 0.0,
+    val savingsRatePct: Double? = null,
+    val projectedMonthSpend: Double = 0.0,
+    val safeDailySpend: Double? = null,
+    val daysLeftInMonth: Int = 0,
+    val zeroSpendDaysThisMonth: Int = 0,
     val monthlyTrend: List<MonthlySpendStats>,
     val categoryInsights: List<CategoryBudgetSuggestion>,
     val recurringSpends: List<RecurringInsight>,
     val topMerchants: List<MerchantStats>,
     val controlTips: List<ControlTip>,
+    val anomalies: List<SpendAnomaly> = emptyList(),
     val largestTransactions: List<ExpenseItem>,
     val peakDayOfWeek: String
 )
@@ -295,7 +311,9 @@ object LocalExpenseAI {
         expenses: List<ExpenseItem>,
         learnedCategories: Map<String, String> = emptyMap(),
         currentBudgets: Map<String, Double> = emptyMap(),
-        currencySymbol: String = "₹"
+        currencySymbol: String = "₹",
+        monthlyIncome: Double = 0.0,
+        todayIso: String = ""
     ): ExpenseAiReport {
         val valid = expenses.filter { it.amount.isFinite() && it.amount > 0.0 && it.date.length >= 10 }
         if (valid.isEmpty()) {
@@ -687,6 +705,99 @@ object LocalExpenseAI {
             )
         }
 
+        // 8. Anomaly & possible duplicate / double-charge detector
+        val anomalies = mutableListOf<SpendAnomaly>()
+        enriched.groupBy { "${it.first.date}|${it.second.lowercase(Locale.US)}|${(it.first.amount * 100.0).roundToLong()}" }
+            .values
+            .filter { it.size >= 2 }
+            .take(4)
+            .forEach { dupGroup ->
+                val sample = dupGroup.first()
+                anomalies.add(
+                    SpendAnomaly(
+                        title = "Possible double-charge: ${sample.second}",
+                        detail = "${dupGroup.size} identical charges of ${fmtRupee(sample.first.amount, currencySymbol)} on ${sample.first.date}. Check if a failed UPI/card attempt auto-reverses.",
+                        amount = sample.first.amount,
+                        dateIso = sample.first.date,
+                        isPossibleDuplicate = true
+                    )
+                )
+            }
+
+        enriched.groupBy { it.third }.forEach { (cat, group) ->
+            if (cat in setOf("Rent", "Bills") || group.size < 4) return@forEach
+            val sortedAmts = group.map { it.first.amount }.sorted()
+            val median = sortedAmts[sortedAmts.size / 2]
+            if (median <= 0.0) return@forEach
+            group.filter { it.first.amount >= 500.0 && it.first.amount >= median * 2.6 }
+                .sortedByDescending { it.first.amount }
+                .take(2)
+                .forEach { (item, merchant, _) ->
+                    anomalies.add(
+                        SpendAnomaly(
+                            title = "Unusual ${cat} spike: $merchant",
+                            detail = "${fmtRupee(item.amount, currencySymbol)} on ${item.date} is ${String.format(Locale.US, "%.1f", item.amount / median)}× your typical ${cat} spend (${fmtRupee(median, currencySymbol)}).",
+                            amount = item.amount,
+                            dateIso = item.date,
+                            isPossibleDuplicate = false
+                        )
+                    )
+                }
+        }
+        val finalAnomalies = anomalies.sortedByDescending { it.isPossibleDuplicate }.take(6)
+
+        // 9. End-of-month forecast, safe-to-spend daily allowance & zero-spend days
+        val refCal = parseDateCal(todayIso) ?: Calendar.getInstance()
+        val refMonthKey = String.format(Locale.US, "%04d-%02d", refCal.get(Calendar.YEAR), refCal.get(Calendar.MONTH) + 1)
+        val totalDaysInLatest = parseDateCal("$latestMonthKey-01")?.getActualMaximum(Calendar.DAY_OF_MONTH) ?: 30
+        val elapsedDays = if (latestMonthKey == refMonthKey) {
+            refCal.get(Calendar.DAY_OF_MONTH).coerceIn(1, totalDaysInLatest)
+        } else totalDaysInLatest
+        val daysLeftInMonth = (totalDaysInLatest - elapsedDays).coerceAtLeast(0)
+        val latestSpendDays = latestRows.map { it.date }.distinct().size
+        val zeroSpendDaysThisMonth = (elapsedDays - latestSpendDays).coerceAtLeast(0)
+        val dailyBurnRate = latestTotal / elapsedDays.coerceAtLeast(1)
+        val projectedMonthSpend = if (latestMonthKey == refMonthKey && daysLeftInMonth > 0) {
+            latestTotal + (dailyBurnRate * daysLeftInMonth)
+        } else latestTotal
+
+        val anchorBudget = when {
+            overallBudget > 0.0 -> overallBudget
+            monthlyIncome > 0.0 -> monthlyIncome * 0.80 // target 20% savings rate
+            else -> recommendedTotalBudget
+        }
+        val safeDailySpend = if (daysLeftInMonth > 0 && anchorBudget > 0.0) {
+            ((anchorBudget - latestTotal) / daysLeftInMonth).coerceAtLeast(0.0)
+        } else null
+
+        val netCashflow = if (monthlyIncome > 0.0) monthlyIncome - latestTotal else 0.0
+        val savingsRatePct = if (monthlyIncome > 0.0) ((monthlyIncome - latestTotal) / monthlyIncome) * 100.0 else null
+
+        if (latestMonthKey == refMonthKey && daysLeftInMonth >= 3 && overallBudget > 0.0 && projectedMonthSpend > overallBudget * 1.12) {
+            tips.add(
+                0,
+                ControlTip(
+                    title = "Forecast warns budget overrun",
+                    detail = "At your current pace (${fmtRupee(dailyBurnRate, currencySymbol)}/day), this month is projected to hit ${fmtRupee(projectedMonthSpend, currencySymbol)} vs your ${fmtRupee(overallBudget, currencySymbol)} cap. Keep the next $daysLeftInMonth days under ${fmtRupee(safeDailySpend ?: 0.0, currencySymbol)}/day.",
+                    estimatedMonthlySaving = (projectedMonthSpend - overallBudget).coerceAtLeast(0.0),
+                    severity = TipSeverity.HIGH
+                )
+            )
+        }
+        if (monthlyIncome > 0.0 && savingsRatePct != null && savingsRatePct < 20.0) {
+            val gap = (monthlyIncome * 0.20) - netCashflow
+            if (gap > 0) {
+                tips.add(
+                    ControlTip(
+                        title = "Savings rate is ${savingsRatePct.roundToInt()}% (target 20%+)",
+                        detail = "Trim ${fmtRupee(gap, currencySymbol)}/month to hit a healthy 20% savings rate on your ${fmtRupee(monthlyIncome, currencySymbol)} monthly income.",
+                        estimatedMonthlySaving = gap,
+                        severity = TipSeverity.HIGH
+                    )
+                )
+            }
+        }
+
         // Deduplicate & cap potential saving realistically (at most 35% of avg monthly spend)
         val avgMonthlyAll = totalSpend / monthsCount
         val rawPotential = maxOf(
@@ -702,6 +813,9 @@ object LocalExpenseAI {
         if (microLeaks.isNotEmpty()) score -= (microLeaks.size * 3).coerceAtMost(10)
         if (weekdayAvgDaily > 0.0 && weekendAvgDaily > weekdayAvgDaily * 1.8) score -= 8
         if (categoryInsights.any { (it.momDeltaPct ?: 0.0) >= 25.0 }) score -= 7
+        if (finalAnomalies.any { it.isPossibleDuplicate }) score -= 5
+        if (savingsRatePct != null && savingsRatePct >= 25.0) score += 8
+        else if (savingsRatePct != null && savingsRatePct < 10.0) score -= 10
         if (overallBudget > 0.0 && latestTotal <= overallBudget * 0.9) score += 8
         if (sortedRecurring.any { it.kind == RecurrenceKind.MONTHLY_FIXED }) score += 3
         val healthScore = score.coerceIn(25, 98)
@@ -742,11 +856,19 @@ object LocalExpenseAI {
             annualRecurringTotal = monthlyRecurringTotal * 12.0,
             potentialMonthlySaving = potentialMonthlySaving,
             recommendedTotalBudget = recommendedTotalBudget,
+            monthlyIncome = monthlyIncome,
+            netCashflow = netCashflow,
+            savingsRatePct = savingsRatePct,
+            projectedMonthSpend = projectedMonthSpend,
+            safeDailySpend = safeDailySpend,
+            daysLeftInMonth = daysLeftInMonth,
+            zeroSpendDaysThisMonth = zeroSpendDaysThisMonth,
             monthlyTrend = monthlyTrend,
             categoryInsights = categoryInsights,
             recurringSpends = sortedRecurring,
             topMerchants = topMerchants,
             controlTips = tips.sortedByDescending { it.severity == TipSeverity.HIGH }.take(7),
+            anomalies = finalAnomalies,
             largestTransactions = valid.sortedByDescending { it.amount }.take(5),
             peakDayOfWeek = peakDayOfWeek
         )
@@ -800,6 +922,35 @@ object LocalExpenseAI {
             return "Recommended total budget: ${fmtRupee(report.recommendedTotalBudget, currencySymbol)}/mo.\n$rows\n\nTap 'Apply AI Budgets' below to set all caps in 1 tap."
         }
 
+        // Forecast / Safe-to-spend daily allowance
+        if (q.contains("forecast") || q.contains("project") || q.contains("safe") || q.contains("left") || q.contains("pace") || q.contains("allowance")) {
+            val safeText = report.safeDailySpend?.let {
+                "Safe daily spend for the next ${report.daysLeftInMonth} day(s): ${fmtRupee(it, currencySymbol)}/day."
+            } ?: "Month complete — total ${fmtRupee(report.latestMonthSpend, currencySymbol)}."
+            return "Month forecast (${report.latestMonthLabel}): projected ${fmtRupee(report.projectedMonthSpend, currencySymbol)} (currently ${fmtRupee(report.latestMonthSpend, currencySymbol)}).\n$safeText\nZero-spend days so far: ${report.zeroSpendDaysThisMonth}."
+        }
+
+        // Income & savings rate
+        if (q.contains("income") || q.contains("salary") || q.contains("cashflow") || q.contains("rate")) {
+            if (report.monthlyIncome <= 0.0) {
+                return "Set your monthly income in the AI Coach tab to track your exact net cashflow, savings rate %, and safe daily spend."
+            }
+            val rate = report.savingsRatePct?.roundToInt() ?: 0
+            return "Monthly income: ${fmtRupee(report.monthlyIncome, currencySymbol)}\nLatest spend: ${fmtRupee(report.latestMonthSpend, currencySymbol)}\nNet cashflow: ${fmtRupee(report.netCashflow, currencySymbol)} ($rate% savings rate)."
+        }
+
+        // Anomalies & duplicate double-charge check
+        if (q.contains("anomal") || q.contains("double") || q.contains("dup") || q.contains("unusual") || q.contains("spike") || q.contains("fraud")) {
+            if (report.anomalies.isEmpty()) return "No duplicate charges or unusual category spikes detected. Everything looks clean!"
+            val rows = report.anomalies.joinToString("\n") { "• ${it.title}: ${it.detail}" }
+            return "Detected ${report.anomalies.size} alert(s):\n$rows"
+        }
+
+        // Zero-spend days
+        if (q.contains("zero") || q.contains("no spend") || q.contains("no-spend")) {
+            return "You've achieved ${report.zeroSpendDaysThisMonth} zero-spend day(s) in ${report.latestMonthLabel}! Aim for 6–8 no-spend days per month to naturally boost savings."
+        }
+
         // Weekend spending
         if (q.contains("weekend") || q.contains("friday") || q.contains("saturday") || q.contains("sunday") || q.contains("day")) {
             return "Fri–Sun makes up ${report.weekendSharePct.roundToInt()}% of your spends (${fmtRupee(report.weekendAvgDaily, currencySymbol)}/day vs ${fmtRupee(report.weekdayAvgDaily, currencySymbol)}/day Mon–Thu). Your highest spending day is ${report.peakDayOfWeek}."
@@ -836,9 +987,46 @@ object LocalExpenseAI {
         val topCat = report.categoryInsights.firstOrNull()
         val topMer = report.topMerchants.firstOrNull()
         return "Health Score: ${report.healthScore}/100 (${report.verdict}).\n" +
-            "Latest month (${report.latestMonthLabel}): ${fmtRupee(report.latestMonthSpend, currencySymbol)}.\n" +
+            "Latest month (${report.latestMonthLabel}): ${fmtRupee(report.latestMonthSpend, currencySymbol)} (projected ${fmtRupee(report.projectedMonthSpend, currencySymbol)}).\n" +
             (if (topCat != null) "Top category: ${topCat.category} (${fmtRupee(topCat.avgMonthly, currencySymbol)}/mo).\n" else "") +
             (if (topMer != null) "Top merchant: ${topMer.merchant} (${fmtRupee(topMer.total, currencySymbol)}).\n" else "") +
-            "Try asking: \"How to save?\", \"Subscriptions\", \"Compare months\", or \"Food\"."
+            "Try asking: \"Forecast\", \"Anomalies\", \"How to save?\", \"Subscriptions\", or \"Compare months\"."
+    }
+
+    /** Formats a clean plain-text AI summary ready for Android Share Sheet / Notes export. */
+    fun formatShareSummary(report: ExpenseAiReport, currencySymbol: String = "₹"): String = buildString {
+        appendLine("Priority Mode — Monthly Expense AI Report")
+        appendLine("=========================================")
+        appendLine("Latest Month: ${report.latestMonthLabel} (${fmtRupee(report.latestMonthSpend, currencySymbol)})")
+        appendLine("Forecast: ${fmtRupee(report.projectedMonthSpend, currencySymbol)} · Zero-spend days: ${report.zeroSpendDaysThisMonth}")
+        appendLine("Spend Health Score: ${report.healthScore}/100 (${report.verdict})")
+        if (report.monthlyIncome > 0.0) {
+            appendLine("Income: ${fmtRupee(report.monthlyIncome, currencySymbol)} · Savings rate: ${report.savingsRatePct?.roundToInt() ?: 0}%")
+        }
+        appendLine("Needs vs Wants: ${report.needsPct.roundToInt()}% / ${report.wantsPct.roundToInt()}%")
+        appendLine("Recurring fixed: ${fmtRupee(report.monthlyRecurringTotal, currencySymbol)}/mo (${fmtRupee(report.annualRecurringTotal, currencySymbol)}/yr)")
+        appendLine("Potential Saving: ${fmtRupee(report.potentialMonthlySaving, currencySymbol)}/mo (${fmtRupee(report.potentialMonthlySaving * 12, currencySymbol)}/yr)")
+        appendLine()
+        appendLine("Top Categories:")
+        report.categoryInsights.take(6).forEach {
+            appendLine("- ${it.category}: ${fmtRupee(it.avgMonthly, currencySymbol)}/mo (AI cap: ${fmtRupee(it.suggestedLimit, currencySymbol)})")
+        }
+        if (report.recurringSpends.isNotEmpty()) {
+            appendLine()
+            appendLine("Recurring & Micro-Leaks:")
+            report.recurringSpends.take(6).forEach {
+                appendLine("- ${it.merchant} (${it.kind.label}): ~${fmtRupee(it.monthlyEquivalent, currencySymbol)}/mo")
+            }
+        }
+        if (report.anomalies.isNotEmpty()) {
+            appendLine()
+            appendLine("Alerts / Anomalies:")
+            report.anomalies.forEach { appendLine("- ${it.title}") }
+        }
+        if (report.controlTips.isNotEmpty()) {
+            appendLine()
+            appendLine("Control Plan:")
+            report.controlTips.take(5).forEach { appendLine("- ${it.title}: ${it.detail}") }
+        }
     }
 }

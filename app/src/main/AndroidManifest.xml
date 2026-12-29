@@ -99,6 +99,7 @@
         </service>
 
         <receiver android:name="com.photoai.prioritymode.ExpenseReminderReceiver" android:exported="false" />
+        <receiver android:name="com.photoai.prioritymode.WaterReminderReceiver" android:exported="false" />
 
         <!-- Task alarms and notification buttons (internal only) -->
         <receiver

@@ -303,6 +303,48 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) processStatementUri(uri, null)
     }
 
+    private val reminderTonePickerLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == RESULT_OK) {
+            val uri: android.net.Uri? = if (Build.VERSION.SDK_INT >= 33) {
+                res.data?.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI, android.net.Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                res.data?.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            if (uri == null) {
+                Beep.setToneMode(this, "silent", "", "Vibrate Only")
+            } else {
+                val title = try { android.media.RingtoneManager.getRingtone(this, uri)?.getTitle(this) } catch (_: Exception) { null }
+                Beep.setToneMode(this, "custom", uri.toString(), title ?: "Custom Tone")
+            }
+            Toast.makeText(this, "Reminder tone updated: ${Beep.toneTitle(this)}", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        }
+    }
+
+    private val waterTonePickerLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == RESULT_OK) {
+            val uri: android.net.Uri? = if (Build.VERSION.SDK_INT >= 33) {
+                res.data?.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI, android.net.Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                res.data?.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            if (uri == null) {
+                WaterReminder.setTone(this, "silent", "Vibrate Only")
+            } else {
+                val title = try { android.media.RingtoneManager.getRingtone(this, uri)?.getTitle(this) } catch (_: Exception) { null }
+                WaterReminder.setTone(this, uri.toString(), title ?: "Custom Tone")
+            }
+            Toast.makeText(this, "Water popup tone updated", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        }
+    }
+
     private fun currentExpenseItems(): List<ExpenseItem> {
         val rows = expenseRows()
         val list = mutableListOf<ExpenseItem>()
@@ -657,6 +699,14 @@ class MainActivity : AppCompatActivity() {
                 pendingStatementPreview = v9PendingPreview,
                 pendingPdfPasswordName = v9PendingPdfName,
                 pendingPdfWrongPassword = v9PendingPdfWrongPw,
+                monthlyIncome = getSharedPreferences("pm_expenses", MODE_PRIVATE).getFloat("monthly_income", 0f).toDouble(),
+                aiCheckedGoals = getSharedPreferences("pm_expenses", MODE_PRIVATE).getStringSet("ai_goal_checks", emptySet())?.toSet() ?: emptySet(),
+                waterState = WaterReminder.state(this),
+                reminderSoundEnabled = Store.bool(this, "beep", true),
+                reminderToneMode = Beep.toneMode(this),
+                reminderToneTitle = Beep.toneTitle(this),
+                quietStartLabel = Store.fmt(Store.quietStart(this)),
+                quietEndLabel = Store.fmt(Store.quietEnd(this)),
                 dataVersion = v9RefreshSeq
             )
         } catch (e: Exception) {
@@ -900,6 +950,137 @@ class MainActivity : AppCompatActivity() {
             MoneySupport.saveBudgets(this, map)
             Toast.makeText(this, "Applied AI budget caps (${categoryLimits.size} categories)", Toast.LENGTH_LONG).show()
             refreshV9Snapshot()
+        },
+        onSaveMonthlyIncome = { income ->
+            getSharedPreferences("pm_expenses", MODE_PRIVATE).edit()
+                .putFloat("monthly_income", income.toFloat().coerceAtLeast(0f))
+                .apply()
+            Toast.makeText(this, if (income > 0.0) "Monthly income saved locally" else "Income cleared", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onAutoRecategorizeOther = {
+            val rows = MoneySupport.rows(this)
+            val learned = MoneySupport.learnedCategories(this)
+            var updated = 0
+            for (i in 0 until rows.length()) {
+                val o = rows.optJSONObject(i) ?: continue
+                val curCat = o.optString("category", "Other")
+                if (curCat != "Other" && curCat.isNotBlank()) continue
+                val title = o.optString("title", "")
+                val norm = com.photoai.prioritymode.v9.LocalExpenseAI.normalizeMerchant(title)
+                val nextCat = com.photoai.prioritymode.v9.LocalExpenseAI.classifyCategory(norm, title, learned)
+                if (nextCat != "Other") {
+                    o.put("title", norm)
+                    o.put("category", nextCat)
+                    updated++
+                }
+            }
+            if (updated > 0) MoneySupport.saveRows(this, rows)
+            Toast.makeText(
+                this,
+                if (updated > 0) "Auto-tagged $updated transaction(s) with local AI" else "No more 'Other' items matched known brands",
+                Toast.LENGTH_LONG
+            ).show()
+            refreshV9Snapshot()
+        },
+        onToggleAiGoal = { title ->
+            val p = getSharedPreferences("pm_expenses", MODE_PRIVATE)
+            val cur = (p.getStringSet("ai_goal_checks", emptySet()) ?: emptySet()).toMutableSet()
+            if (!cur.add(title)) cur.remove(title)
+            p.edit().putStringSet("ai_goal_checks", cur).apply()
+            refreshV9Snapshot()
+        },
+        onShareAiReport = { summary ->
+            try {
+                startActivity(
+                    Intent.createChooser(
+                        Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, summary),
+                        "Share Expense AI Report"
+                    )
+                )
+            } catch (_: Exception) {
+                Toast.makeText(this, "Could not open share menu", Toast.LENGTH_SHORT).show()
+            }
+        },
+        onToggleWaterEnabled = { enabled ->
+            WaterReminder.setEnabled(this, enabled)
+            Toast.makeText(this, if (enabled) "Drink water popup reminders ON" else "Drink water reminders paused", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onLogWaterGlass = { delta ->
+            val count = WaterReminder.logGlass(this, delta)
+            val goal = WaterReminder.state(this).dailyGoal
+            if (delta > 0 && count == goal) {
+                Toast.makeText(this, "🎉 Daily water goal reached ($count/$goal glasses)!", Toast.LENGTH_LONG).show()
+            }
+            refreshV9Snapshot()
+        },
+        onResetWaterToday = {
+            WaterReminder.resetToday(this)
+            refreshV9Snapshot()
+        },
+        onConfigureWater = { intervalMin, dailyGoal, startHour, endHour ->
+            WaterReminder.configure(this, intervalMin, dailyGoal, startHour, endHour)
+            refreshV9Snapshot()
+        },
+        onPickWaterTone = {
+            try {
+                val intent = Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_NOTIFICATION)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "Water popup tone")
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                val existing = WaterReminder.state(this).toneUri
+                if (existing.isNotBlank() && existing != "silent") {
+                    intent.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, android.net.Uri.parse(existing))
+                }
+                waterTonePickerLauncher.launch(intent)
+            } catch (_: Exception) {
+                Toast.makeText(this, "Tone picker unavailable on this device", Toast.LENGTH_SHORT).show()
+            }
+        },
+        onResetWaterTone = {
+            WaterReminder.setTone(this, "", "System Default")
+            Toast.makeText(this, "Water tone reset to default", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onTestWaterPopup = {
+            WaterReminder.showPopup(this, isTest = true)
+            Toast.makeText(this, "Sent test Drink Water popup!", Toast.LENGTH_SHORT).show()
+        },
+        onToggleReminderSound = { enabled ->
+            Store.setBool(this, "beep", enabled)
+            refreshV9Snapshot()
+        },
+        onSelectReminderToneMode = { mode ->
+            Beep.setToneMode(this, mode)
+            if (mode != "silent") Beep.play(this)
+            refreshV9Snapshot()
+        },
+        onPickReminderTone = {
+            try {
+                val intent = Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_NOTIFICATION)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "Task reminder tone")
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                val existing = Beep.toneUri(this)
+                if (existing.isNotBlank()) {
+                    intent.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, android.net.Uri.parse(existing))
+                }
+                reminderTonePickerLauncher.launch(intent)
+            } catch (_: Exception) {
+                Toast.makeText(this, "Tone picker unavailable on this device", Toast.LENGTH_SHORT).show()
+            }
+        },
+        onToggleQuietHighOverride = { enabled ->
+            Store.setBool(this, "quietHigh", enabled)
+            Store.setBool(this, "quiet_high_override", enabled)
+            refreshV9Snapshot()
+        },
+        onTestReminderAlert = {
+            Notifier.test(this)
+            Toast.makeText(this, "Sent test reminder alert!", Toast.LENGTH_SHORT).show()
         },
         onExportExpensesCsv = { exportExpensesCsv() },
         onExportTasksCsv = { exportTasksCsvShare() },

@@ -74,7 +74,8 @@ fun MoneyTabScreen(
     onEditExpense: (ExpenseItem) -> Unit,
     onOpenBudgets: () -> Unit,
     onOpenRecurring: () -> Unit,
-    onOpenPasteStatement: () -> Unit
+    onOpenPasteStatement: () -> Unit,
+    onOpenIncomeSheet: () -> Unit
 ) {
     val c = LocalPmColors.current
     val cfg = LocalAppearance.current
@@ -96,8 +97,8 @@ fun MoneyTabScreen(
         }
     }
 
-    val aiReport = remember(snap.expenses, snap.learnedMerchantCats, currentBudgetsMap, sym, snap.dataVersion) {
-        LocalExpenseAI.analyze(snap.expenses, snap.learnedMerchantCats, currentBudgetsMap, sym)
+    val aiReport = remember(snap.expenses, snap.learnedMerchantCats, currentBudgetsMap, sym, snap.monthlyIncome, snap.dataVersion) {
+        LocalExpenseAI.analyze(snap.expenses, snap.learnedMerchantCats, currentBudgetsMap, sym, monthlyIncome = snap.monthlyIncome)
     }
 
     val trackedBillKeys = remember(snap.recurringBills) {
@@ -164,6 +165,7 @@ fun MoneyTabScreen(
                     currencySymbol = sym,
                     hideBalances = hide,
                     onOpenPasteSheet = onOpenPasteStatement,
+                    onOpenIncomeSheet = onOpenIncomeSheet,
                     aiQuestion = aiQuestion,
                     onAiQuestionChange = { aiQuestion = it },
                     aiAnswer = aiAnswer,

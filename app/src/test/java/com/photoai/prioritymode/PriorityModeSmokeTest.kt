@@ -526,6 +526,67 @@ class PriorityModeSmokeTest {
         val merAns = com.photoai.prioritymode.v9.LocalExpenseAI.answerQuestion("Swiggy", report, "₹")
         assertTrue(merAns.contains("Swiggy"))
     }
+
+    @Test
+    fun smoke_v12_reminderBatchLogic() {
+        val baseMs = 1_798_531_200_000L // fixed timestamp
+        val bucket = com.photoai.prioritymode.v9.ReminderBatchLogic.minuteBucket(baseMs)
+        // First task should play sound
+        assertTrue(com.photoai.prioritymode.v9.ReminderBatchLogic.shouldPlaySound("", 0L, baseMs, bucket))
+        // Second task in same minute must NOT play sound
+        assertFalse(com.photoai.prioritymode.v9.ReminderBatchLogic.shouldPlaySound(bucket, baseMs, baseMs + 500L, bucket))
+        // Task 30s later inside 90s burst window must NOT play sound
+        assertFalse(com.photoai.prioritymode.v9.ReminderBatchLogic.shouldPlaySound(bucket, baseMs, baseMs + 30_000L, "other"))
+        // Task 5 minutes later MUST play sound again
+        assertTrue(com.photoai.prioritymode.v9.ReminderBatchLogic.shouldPlaySound(bucket, baseMs, baseMs + 300_000L, "2099-01-01 00:05"))
+
+        val t1 = com.photoai.prioritymode.v9.BatchAlertTask(1L, "Call Raj", 2, bucket)
+        val t2 = com.photoai.prioritymode.v9.BatchAlertTask(2L, "Pay Bill", 1, bucket)
+        val t3 = com.photoai.prioritymode.v9.BatchAlertTask(3L, "Standup", 1, bucket)
+        val t4 = com.photoai.prioritymode.v9.BatchAlertTask(4L, "Review PDF", 0, bucket)
+        var batch = com.photoai.prioritymode.v9.ReminderBatchLogic.mergeBatch(emptyList(), t1)
+        assertEquals("Call Raj", com.photoai.prioritymode.v9.ReminderBatchLogic.formatCombinedTitle(batch))
+        batch = com.photoai.prioritymode.v9.ReminderBatchLogic.mergeBatch(batch, t2)
+        batch = com.photoai.prioritymode.v9.ReminderBatchLogic.mergeBatch(batch, t3)
+        batch = com.photoai.prioritymode.v9.ReminderBatchLogic.mergeBatch(batch, t4)
+        assertEquals(4, batch.size)
+        assertEquals("4 tasks due now", com.photoai.prioritymode.v9.ReminderBatchLogic.formatCombinedTitle(batch))
+        assertTrue(com.photoai.prioritymode.v9.ReminderBatchLogic.formatCombinedSummary(batch).contains("+1 more"))
+    }
+
+    @Test
+    fun smoke_v12_expenseAiV12Features() {
+        val items = listOf(
+            // Possible accidental double-charge on same day!
+            com.photoai.prioritymode.v9.ExpenseItem(0, "Zomato", "Food", 480.0, "2026-12-10"),
+            com.photoai.prioritymode.v9.ExpenseItem(1, "Zomato", "Food", 480.0, "2026-12-10"),
+            // Typical Food baseline + unusual spike
+            com.photoai.prioritymode.v9.ExpenseItem(2, "Chai", "Food", 150.0, "2026-12-02"),
+            com.photoai.prioritymode.v9.ExpenseItem(3, "Lunch", "Food", 220.0, "2026-12-04"),
+            com.photoai.prioritymode.v9.ExpenseItem(4, "Team Dinner", "Food", 3200.0, "2026-12-12")
+        )
+        val report = com.photoai.prioritymode.v9.LocalExpenseAI.analyze(
+            expenses = items,
+            learnedCategories = emptyMap(),
+            currentBudgets = mapOf("MONTHLY_TOTAL" to 4000.0),
+            currencySymbol = "₹",
+            monthlyIncome = 50000.0,
+            todayIso = "2026-12-15"
+        )
+        assertTrue(report.anomalies.any { it.isPossibleDuplicate && it.title.contains("Zomato") })
+        assertTrue(report.anomalies.any { !it.isPossibleDuplicate && it.title.contains("Food") })
+        assertTrue(report.projectedMonthSpend > report.latestMonthSpend)
+        assertEquals(16, report.daysLeftInMonth)
+        assertEquals(11, report.zeroSpendDaysThisMonth) // 15 elapsed - 4 spend days
+        assertTrue((report.savingsRatePct ?: 0.0) > 80.0)
+
+        assertTrue(com.photoai.prioritymode.v9.LocalExpenseAI.answerQuestion("forecast", report, "₹").contains("projected"))
+        assertTrue(com.photoai.prioritymode.v9.LocalExpenseAI.answerQuestion("anomalies", report, "₹").contains("double-charge"))
+        assertTrue(com.photoai.prioritymode.v9.LocalExpenseAI.answerQuestion("savings rate", report, "₹").contains("50,000"))
+        assertTrue(com.photoai.prioritymode.v9.LocalExpenseAI.answerQuestion("zero spend", report, "₹").contains("11"))
+        assertTrue(com.photoai.prioritymode.v9.LocalExpenseAI.formatShareSummary(report, "₹").contains("Spend Health Score"))
+    }
 }
+
 
 

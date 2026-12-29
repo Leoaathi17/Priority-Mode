@@ -91,6 +91,7 @@ fun LazyListScope.moneyAiCoachItems(
     currencySymbol: String,
     hideBalances: Boolean,
     onOpenPasteSheet: () -> Unit,
+    onOpenIncomeSheet: () -> Unit,
     onAskQuestion: (String) -> Unit,
     aiQuestion: String,
     onAiQuestionChange: (String) -> Unit,
@@ -190,6 +191,110 @@ fun LazyListScope.moneyAiCoachItems(
             }
         }
         return
+    }
+
+    // 1b. Quick AI Environment Tools (Income | Auto-Tag | Share Report)
+    item(key = "ai_env_tools") {
+        val c = LocalPmColors.current
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                color = c.surface,
+                border = BorderStroke(1.dp, c.border),
+                onClick = onOpenIncomeSheet
+            ) {
+                Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (snap.monthlyIncome > 0.0) "Income Set" else "+ Income",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (snap.monthlyIncome > 0.0) c.accent else c.text
+                    )
+                }
+            }
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                color = c.surface,
+                border = BorderStroke(1.dp, c.border),
+                onClick = actions.onAutoRecategorizeOther
+            ) {
+                Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                    Text("Auto-Tag", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = c.text)
+                }
+            }
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                color = c.surface,
+                border = BorderStroke(1.dp, c.border),
+                onClick = { actions.onShareAiReport(LocalExpenseAI.formatShareSummary(report, currencySymbol)) }
+            ) {
+                Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                    Text("Share Report", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = c.text)
+                }
+            }
+        }
+    }
+
+    // 1c. Forecast, Safe-to-Spend, Savings Rate & Zero-Spend KPI Strip
+    item(key = "ai_forecast_strip") {
+        val c = LocalPmColors.current
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PmCard(modifier = Modifier.weight(1f), padding = PaddingValues(11.dp)) {
+                Text("FORECAST", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = c.muted)
+                Text(formatCurrency(report.projectedMonthSpend, currencySymbol, hideBalances), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text, maxLines = 1)
+                Text("End of month", fontSize = 9.5.sp, color = c.muted)
+            }
+            PmCard(modifier = Modifier.weight(1f), padding = PaddingValues(11.dp)) {
+                Text("SAFE / DAY", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = c.muted)
+                Text(
+                    report.safeDailySpend?.let { formatCurrency(it, currencySymbol, hideBalances) } ?: "—",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.accent,
+                    maxLines = 1
+                )
+                Text(if (report.daysLeftInMonth > 0) "${report.daysLeftInMonth}d left" else "Done", fontSize = 9.5.sp, color = c.muted)
+            }
+            PmCard(modifier = Modifier.weight(1f), padding = PaddingValues(11.dp), onClick = onOpenIncomeSheet) {
+                Text(if (report.savingsRatePct != null) "SAVINGS" else "NO-SPEND", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = c.muted)
+                Text(
+                    report.savingsRatePct?.let { "${it.roundToInt()}%" } ?: "${report.zeroSpendDaysThisMonth}d",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.text,
+                    maxLines = 1
+                )
+                Text(if (report.savingsRatePct != null) "${report.zeroSpendDaysThisMonth} no-spend d" else "Zero-spend", fontSize = 9.5.sp, color = c.muted)
+            }
+        }
+    }
+
+    // 1d. Anomaly / Double-Charge Alerts
+    if (report.anomalies.isNotEmpty()) {
+        item(key = "ai_anomalies_hdr") {
+            SectionLabel("ALERTS & POSSIBLE DOUBLE-CHARGES · ${report.anomalies.size}")
+        }
+        itemsIndexed(report.anomalies, key = { idx, a -> "anom_${idx}_${a.title}" }) { _, anomaly ->
+            val c = LocalPmColors.current
+            val tone = if (anomaly.isPossibleDuplicate) c.high else c.medium
+            PmCard(padding = PaddingValues(13.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (anomaly.isPossibleDuplicate) "DOUBLE CHARGE?" else "UNUSUAL SPIKE",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (c.isDark) Color.White else tone
+                    )
+                    Text(formatCurrency(anomaly.amount, currencySymbol, hideBalances), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = tone)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(anomaly.title, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = c.text)
+                Text(anomaly.detail, fontSize = 11.5.sp, color = c.muted)
+            }
+        }
     }
 
     // 2. AI Spend Health Score Card
@@ -308,13 +413,16 @@ fun LazyListScope.moneyAiCoachItems(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(
+                    "Forecast",
+                    "Anomalies",
                     "How to save?",
+                    "Savings rate",
                     "Subscriptions",
                     "Compare months",
+                    "Zero-spend",
                     "Top merchants",
                     "Suggest budget",
-                    "Weekend spend",
-                    "Biggest spends"
+                    "Weekend spend"
                 ).forEach { prompt ->
                     Surface(
                         shape = RoundedCornerShape(999.dp),
@@ -354,21 +462,30 @@ fun LazyListScope.moneyAiCoachItems(
     }
     itemsIndexed(report.controlTips, key = { idx, t -> "tip_${idx}_${t.title}" }) { _, tip ->
         val c = LocalPmColors.current
+        val checked = tip.title in snap.aiCheckedGoals
         val tone = when (tip.severity) {
             TipSeverity.HIGH -> c.high
             TipSeverity.MEDIUM -> c.medium
             TipSeverity.TIP -> c.accent
         }
-        PmCard(padding = PaddingValues(14.dp)) {
+        PmCard(padding = PaddingValues(14.dp), onClick = { actions.onToggleAiGoal(tip.title) }) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Surface(shape = RoundedCornerShape(999.dp), color = tone.copy(alpha = 0.16f)) {
-                    Text(
-                        tip.severity.label,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (c.isDark) Color.White else tone,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = { actions.onToggleAiGoal(tip.title) },
+                        modifier = Modifier.size(20.dp),
+                        colors = CheckboxDefaults.colors(checkedColor = c.accent, checkmarkColor = c.onAccent)
                     )
+                    Surface(shape = RoundedCornerShape(999.dp), color = tone.copy(alpha = 0.16f)) {
+                        Text(
+                            if (checked) "DONE" else tip.severity.label,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (c.isDark) Color.White else tone,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
                 if (tip.estimatedMonthlySaving >= 100.0) {
                     Text(
@@ -380,7 +497,7 @@ fun LazyListScope.moneyAiCoachItems(
                 }
             }
             Spacer(Modifier.height(6.dp))
-            Text(tip.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.text)
+            Text(tip.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (checked) c.muted else c.text)
             Spacer(Modifier.height(3.dp))
             Text(tip.detail, fontSize = 12.sp, lineHeight = 17.sp, color = c.muted)
         }
@@ -669,8 +786,34 @@ fun StatementImportPreviewSheet(
                     Text("Close")
                 }
             } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = c.surfaceSoft,
+                        border = BorderStroke(1.dp, c.border),
+                        onClick = {
+                            for (i in editableItems.indices) editableItems[i] = editableItems[i].first to !editableItems[i].first.isDuplicate
+                        }
+                    ) { Text("New Only", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = c.text, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = c.surfaceSoft,
+                        border = BorderStroke(1.dp, c.border),
+                        onClick = {
+                            for (i in editableItems.indices) editableItems[i] = editableItems[i].first to true
+                        }
+                    ) { Text("Select All", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = c.text, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = c.surfaceSoft,
+                        border = BorderStroke(1.dp, c.border),
+                        onClick = {
+                            for (i in editableItems.indices) editableItems[i] = editableItems[i].first to false
+                        }
+                    ) { Text("Clear", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = c.muted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) }
+                }
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(320.dp),
+                    modifier = Modifier.fillMaxWidth().height(300.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     itemsIndexed(editableItems) { idx, (tx, checked) ->

@@ -74,7 +74,7 @@ object FeatureExtras {
     // encrypted with an Android Keystore key that cannot be exported to another install.
     private val portablePreferenceStores = listOf(
         "priority", "priority_v2", "pm_tamil_calendar", "pm_home_essentials",
-        "pm_focus_session", "pm_expenses", "pm_hobbies", "pm_bedtime_questions", "pm_bedtime_answers"
+        "pm_focus_session", "pm_expenses", "pm_hobbies", "pm_bedtime_questions", "pm_bedtime_answers", "pm_water"
     )
 
     fun backup(c: Context): String {
