@@ -1,0 +1,20 @@
+Priority Mode V14.0.0 — Core Foundation & Smart Money Upgrade
+=============================================================
+Date: 2026-12-29
+versionCode: 1400 | versionName: 14.0.0
+
+HIGHLIGHTS
+- Multi-Month Cashflow Trend & MoM Drift: Compact 6-month Income vs Spent bar chart in Money Overview with tap-to-jump months and automatic month-over-month category drift badge.
+- True Income & Credit Ledger: Log multiple income sources (Salary, Freelance, Refund, Reimbursement, Interest, Gift) per month with seamless fallback to the flat baseline income.
+- Savings Goals / Sinking Funds: Create target buckets with progress bars, target dates, auto-calculated monthly set-aside, and +500/+1K/+5K quick contribute pills.
+- Natural-Language Quick Entry: Type "240 Swiggy lunch yesterday" inside Log Expense to auto-parse amount, merchant, category (using learned AI rules), and date.
+- Persistent AI Merchant Rules Sheet: View, add, and delete custom merchant -> category rules so local AI learns permanently.
+- Statement Parser V2 + Undo Last Import: Enhanced HDFC/ICICI/SBI/Axis/Kotak header matching, cross-format fuzzy deduplication (+/-1 day, +/-1 INR, merchant prefix), and 1-tap Undo Last Import batch rollback.
+- Smart Bill & EMI Pre-Alerts + .ics Calendar Export: Choose Same day / 1d before / 3d before alerts, and export recurring EMIs/bills & pending tasks as RFC-5545 .ics calendar files (zero extra permissions).
+- Combined Morning Digest: Morning briefing now merges today's top tasks, upcoming bills/EMIs due within 3 days, and daily water goal into one clean notification.
+- Zero-Warning Modernization: Replaced all 5 deprecated startActivityForResult calls and onActivityResult in MainActivity with modern ActivityResultContracts launchers. Updated backup freshness timestamp on encrypted export.
+- CI Keystore Signing Ready: Workflow automatically produces permanently signed release APKs when ANDROID_KEYSTORE_* secrets are configured in GitHub repository settings.
+
+VERIFICATION
+- 28/28 JVM smoke & unit tests passing (including smoke_v14_coreMoneyEnginesAndIcs)
+- Zero sensitive permissions (no READ_SMS, RECEIVE_SMS, Accessibility, DeviceAdmin, or storage)

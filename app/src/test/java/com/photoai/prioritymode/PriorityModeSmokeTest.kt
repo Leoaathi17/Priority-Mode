@@ -672,6 +672,64 @@ class PriorityModeSmokeTest {
         assertTrue(plan.envelopes.any { it.category == "Bills" && it.suggestedLimit >= 12800.0 })
         assertTrue(plan.recommendedBudgetTotal >= plan.fixedReservedTotal)
     }
+
+    @Test
+    fun smoke_v14_coreMoneyEnginesAndIcs() {
+        val engines = com.photoai.prioritymode.v9.V14MoneyEngines
+
+        // 1. Income Ledger with flat fallback
+        val incomeEntries = listOf(
+            com.photoai.prioritymode.v9.IncomeEntry(1L, "Salary", 75000.0, "Salary", "2026-12-01"),
+            com.photoai.prioritymode.v9.IncomeEntry(2L, "Freelance", 15000.0, "Freelance", "2026-12-10")
+        )
+        assertEquals(90000.0, engines.effectiveIncomeForMonth(incomeEntries, "2026-12", 50000.0), 0.01)
+        assertEquals(50000.0, engines.effectiveIncomeForMonth(incomeEntries, "2026-11", 50000.0), 0.01)
+
+        // 2. Savings Goals monthly contribution math
+        val goal = com.photoai.prioritymode.v9.SavingsGoal(1L, "Emergency Fund", 60000.0, 20000.0, "2027-03")
+        // Dec 2026 -> Mar 2027 inclusive = 4 months -> 40000 / 4 = 10000/mo
+        assertEquals(4, engines.monthsBetweenInclusive("2026-12", "2027-03"))
+        assertEquals(10000.0, engines.monthlyContributionNeeded(goal, "2026-12"), 0.01)
+        assertEquals(10000.0, engines.totalMonthlyGoalTarget(listOf(goal), "2026-12"), 0.01)
+
+        // 3. Natural-language quick expense parser
+        val parsed = engines.parseQuickExpense("240 Swiggy lunch yesterday", emptyMap(), "2026-12-29")
+        assertTrue(parsed.recognized)
+        assertEquals(240.0, parsed.amount ?: 0.0, 0.01)
+        assertEquals("Food", parsed.category)
+        assertEquals("2026-12-28", parsed.dateIso)
+
+        val ruled = engines.parseQuickExpense("500 CustomShop", mapOf("customshop" to "Business"), "2026-12-29")
+        assertEquals("Business", ruled.category)
+
+        // 4. 6-month Cashflow Trend & MoM Category Drift
+        val expenses = listOf(
+            com.photoai.prioritymode.v9.ExpenseItem(0, "Swiggy", "Food", 3000.0, "2026-11-10"),
+            com.photoai.prioritymode.v9.ExpenseItem(1, "Swiggy", "Food", 4500.0, "2026-12-10"),
+            com.photoai.prioritymode.v9.ExpenseItem(2, "Shell Fuel", "Fuel", 2000.0, "2026-12-15")
+        )
+        val trend = engines.buildCashflowTrend(expenses, incomeEntries, 50000.0, "2026-12", 6)
+        assertEquals(6, trend.size)
+        assertEquals(90000.0, trend.last().income, 0.01)
+        assertEquals(6500.0, trend.last().spent, 0.01)
+        val drifts = engines.buildCategoryDrift(expenses, "2026-12")
+        val foodDrift = drifts.first { it.category == "Food" }
+        assertEquals(50.0, foodDrift.deltaPct ?: 0.0, 0.1)
+
+        // 5. Cross-format fuzzy deduplication
+        assertTrue(engines.isFuzzyDuplicate(expenses, "2026-12-11", 4500.5, "UPI/SWIGGY/1234"))
+        assertFalse(engines.isFuzzyDuplicate(expenses, "2026-12-20", 4500.0, "Swiggy"))
+
+        // 6. RFC-5545 .ics export
+        val bills = listOf(com.photoai.prioritymode.v9.RecurringBillItem(10L, "Car EMI", 12000.0, "Bills", 5))
+        val tasks = listOf(Task(id = 99L, title = "Pay tax", priority = 2, due = 0L, done = false, planDay = "2026-12-30", category = "Business", estimate = 30, notes = "Portal"))
+        val ics = engines.buildBillsAndTasksIcs(bills, tasks, "2026-12", leadDays = 3)
+        assertTrue(ics.contains("BEGIN:VCALENDAR"))
+        assertTrue(ics.contains("RRULE:FREQ=MONTHLY;BYMONTHDAY=5"))
+        assertTrue(ics.contains("TRIGGER:-P3D"))
+        assertTrue(ics.contains("SUMMARY:Pay tax"))
+        assertTrue(ics.contains("END:VCALENDAR"))
+    }
 }
 
 

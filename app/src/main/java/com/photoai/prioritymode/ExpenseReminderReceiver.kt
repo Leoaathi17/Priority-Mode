@@ -38,6 +38,7 @@ class ExpenseReminderReceiver : BroadcastReceiver() {
         val recurringDay = intent.getIntExtra("recurringDay", 0)
         val amount = intent.getDoubleExtra("amount", 0.0)
         val category = intent.getStringExtra("category") ?: "Bills"
+        val leadDays = intent.getIntExtra("leadDays", 0)
 
         val nm = context.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
@@ -45,9 +46,14 @@ class ExpenseReminderReceiver : BroadcastReceiver() {
                 NotificationChannel("expense_reminders", "Expense reminders", NotificationManager.IMPORTANCE_HIGH)
             )
         }
+        val notifTitle = when {
+            leadDays > 1 -> "Bill due in $leadDays days"
+            leadDays == 1 -> "Bill due tomorrow"
+            else -> "Payment reminder"
+        }
         val builder = NotificationCompat.Builder(context, "expense_reminders")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Payment reminder")
+            .setContentTitle(notifTitle)
             .setContentText(title)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

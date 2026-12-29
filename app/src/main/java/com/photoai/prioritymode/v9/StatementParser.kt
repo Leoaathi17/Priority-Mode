@@ -117,6 +117,27 @@ object StatementParser {
             fingerprint(e.date, e.amount, norm)
         }.toSet()
 
+    /**
+     * Marks cross-format duplicates (e.g. GPay export + HDFC bank statement showing the
+     * same UPI debit within ±1 day and ±₹1 with matching merchant prefix).
+     */
+    fun applyFuzzyDeduplication(
+        result: StatementParseResult,
+        existing: List<ExpenseItem>
+    ): StatementParseResult {
+        if (existing.isEmpty() || result.transactions.isEmpty()) return result
+        val updated = result.transactions.map { txn ->
+            if (txn.isDuplicate || txn.isCredit) {
+                txn
+            } else {
+                val fuzzy = V14MoneyEngines.isFuzzyDuplicate(existing, txn.dateIso, txn.amount, txn.merchant)
+                if (fuzzy) txn.copy(isDuplicate = true) else txn
+            }
+        }
+        val dupCount = updated.count { it.isDuplicate }
+        return result.copy(transactions = updated, duplicateCount = dupCount)
+    }
+
     fun detectSource(fileName: String, contentSample: String): StatementSource {
         val f = fileName.lowercase(Locale.ROOT)
         val s = contentSample.take(6000).lowercase(Locale.ROOT)
@@ -340,14 +361,23 @@ object StatementParser {
         for (i in 0 until minOf(rows.size, 30)) {
             val row = rows[i].map { it.lowercase(Locale.ROOT).trim() }
             if (row.size < 2) continue
-            val dCol = row.indexOfFirst { it.contains("date") }
+            val dCol = row.indexOfFirst {
+                it.contains("txn date") || it.contains("transaction date") ||
+                    it.contains("value dt") || it.contains("value date") || it.contains("date")
+            }
             val nCol = row.indexOfFirst {
                 it.contains("description") || it.contains("narration") || it.contains("merchant") ||
                     it.contains("particular") || it.contains("paid to") || it.contains("details") ||
                     it.contains("title") || it.contains("remark") || it.contains("payee")
             }
-            val debCol = row.indexOfFirst { it.contains("debit") || it.contains("withdrawal") || it == "dr" || it.contains("spent") || it.contains("paid") }
-            val crCol = row.indexOfFirst { it.contains("credit") || it.contains("deposit") || it == "cr" || it.contains("received") }
+            val debCol = row.indexOfFirst {
+                it.contains("debit") || it.contains("withdrawal") || it == "dr" ||
+                    it.contains("dr amt") || it.contains("spent") || it.contains("paid")
+            }
+            val crCol = row.indexOfFirst {
+                it.contains("credit") || it.contains("deposit") || it == "cr" ||
+                    it.contains("cr amt") || it.contains("received")
+            }
             val aCol = row.indexOfFirst { (it.contains("amount") || it.contains("value") || it == "amt") && !it.contains("balance") }
             val tCol = row.indexOfFirst { it.contains("dr/cr") || it.contains("cr/dr") || it == "type" || it.contains("txn type") || it.contains("transaction type") }
             val cCol = row.indexOfFirst { it.contains("category") || it == "cat" }

@@ -93,11 +93,6 @@ class MainActivity : AppCompatActivity() {
     private var undoAction: (() -> Unit)? = null
     private val handler = Handler(Looper.getMainLooper())
     private var voiceTarget: EditText? = null
-    private val REQ_VOICE = 4201
-    private val REQ_HOME_ROLE = 5102
-    private val REQ_BACKUP_EXPORT = 4202
-    private val REQ_BACKUP_IMPORT = 4203
-    private val REQ_CSV_EXPORT = 4204
     private var focusTimerRunning = false
     private val calendarMonth = Calendar.getInstance()
     private var calendarSelectedDate = Store.today()
@@ -345,6 +340,145 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val homeRoleLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        Store.setBool(this, "home_role_request_open", false)
+        if (isPriorityHomeRoleHeld()) {
+            finishPriorityModeActivation()
+        } else {
+            Toast.makeText(this, "Priority Mode was not selected as Home. Tap Enter and approve it in Android's Home-app chooser.", Toast.LENGTH_LONG).show()
+            render()
+        }
+    }
+
+    private val voiceLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) voiceTarget?.setText(spoken)
+        }
+    }
+
+    private val csvExportLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        try {
+            val csv = PriorityLogic.exportExpensesCsv(expenseRows())
+            contentResolver.openOutputStream(uri)?.use { it.write(csv.toByteArray(Charsets.UTF_8)) }
+            Toast.makeText(this, "Expenses exported to CSV", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "CSV export failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val icsExportLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        try {
+            val billsArr = MoneySupport.recurringBills(this)
+            val billsList = mutableListOf<com.photoai.prioritymode.v9.RecurringBillItem>()
+            for (i in 0 until billsArr.length()) {
+                val b = billsArr.optJSONObject(i) ?: continue
+                billsList.add(
+                    com.photoai.prioritymode.v9.RecurringBillItem(
+                        id = b.optLong("id", i.toLong() + 1L),
+                        title = b.optString("title", "Bill"),
+                        amount = b.optDouble("amount", 0.0),
+                        category = b.optString("category", "Bills"),
+                        dayOfMonth = b.optInt("day", 1)
+                    )
+                )
+            }
+            val ics = com.photoai.prioritymode.v9.V14MoneyEngines.buildBillsAndTasksIcs(
+                bills = billsList,
+                tasks = Store.tasks(this),
+                leadDays = MoneySupport.billLeadDays(this)
+            )
+            contentResolver.openOutputStream(uri)?.use { it.write(ics.toByteArray(Charsets.UTF_8)) }
+            Toast.makeText(this, "Exported ${billsList.size} bill(s) & tasks to .ics calendar", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Calendar export failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun exportIcsCalendar() {
+        try {
+            icsExportLauncher.launch(
+                Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .setType("text/calendar")
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .putExtra(Intent.EXTRA_TITLE, "priority-mode-schedule-${Store.today()}.ics")
+            )
+        } catch (_: Exception) {
+            Toast.makeText(this, "No file picker available to save .ics calendar", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val backupExportLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        val input = EditText(this).apply { hint = "At least 8 characters"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        AlertDialog.Builder(this).setTitle("Encrypt backup").setMessage("Choose a password. You will need it to restore this file.")
+            .setView(input).setPositiveButton("Encrypt & save") { _, _ ->
+                val password = input.text.toString().toCharArray()
+                try {
+                    val encrypted = FeatureExtras.encryptedBackup(this, password)
+                    contentResolver.openOutputStream(uri)?.use { it.write(encrypted.toByteArray(Charsets.UTF_8)) }
+                    com.photoai.prioritymode.v9.ThemeStore.markBackupNow(this)
+                    refreshV9Snapshot()
+                    Toast.makeText(this, "Encrypted backup exported", Toast.LENGTH_LONG).show()
+                } catch (e: Exception) { Toast.makeText(this, "Backup failed: ${e.message}", Toast.LENGTH_LONG).show() }
+                finally { password.fill('\u0000') }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private val backupImportLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        try {
+            val uri = result.data?.data ?: return@registerForActivityResult
+            val json = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read file")
+            if (org.json.JSONObject(json).optString("format") == "priority-mode-encrypted-v1") {
+                val input = EditText(this).apply { hint = "Backup password"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+                AlertDialog.Builder(this).setTitle("Unlock backup").setView(input)
+                    .setPositiveButton("Restore") { _, _ ->
+                        val password = input.text.toString().toCharArray()
+                        try {
+                            FeatureExtras.restoreEncrypted(this, json, password)
+                            Scheduler.rescheduleAll(this); render()
+                            Toast.makeText(this, "Backup restored", Toast.LENGTH_LONG).show()
+                        } catch (e: Exception) { Toast.makeText(this, "Restore failed: ${e.message}", Toast.LENGTH_LONG).show() }
+                        finally { password.fill('\u0000') }
+                    }.setNegativeButton("Cancel", null).show()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Restore older backup?")
+                    .setMessage("This will replace the matching Priority Mode data currently on this phone. Your existing data will not be merged. Continue only if you want to restore this older-version backup.")
+                    .setPositiveButton("Restore") { _, _ ->
+                        try {
+                            FeatureExtras.restore(this, json)
+                            Scheduler.rescheduleAll(this)
+                            render()
+                            Toast.makeText(this, "Older-version backup restored", Toast.LENGTH_LONG).show()
+                        } catch (e: Exception) {
+                            Toast.makeText(this, "Restore failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        } catch (e: Exception) { Toast.makeText(this, "Restore failed: ${e.message}", Toast.LENGTH_LONG).show() }
+    }
+
     private fun currentExpenseItems(): List<ExpenseItem> {
         val rows = expenseRows()
         val list = mutableListOf<ExpenseItem>()
@@ -369,7 +503,8 @@ class MainActivity : AppCompatActivity() {
         v9PendingPdfWrongPw = false
         refreshV9Snapshot()
         val learned = MoneySupport.learnedCategories(this)
-        val existingFps = com.photoai.prioritymode.v9.StatementParser.buildExistingFingerprints(currentExpenseItems())
+        val existingItems = currentExpenseItems()
+        val existingFps = com.photoai.prioritymode.v9.StatementParser.buildExistingFingerprints(existingItems)
         Thread({
             val outcome = com.photoai.prioritymode.v9.StatementReaderAndroid.readAndParse(
                 context = applicationContext,
@@ -386,7 +521,7 @@ class MainActivity : AppCompatActivity() {
                         v9PendingPdfUri = null
                         v9PendingPdfName = null
                         v9PendingPdfWrongPw = false
-                        v9PendingPreview = outcome.result
+                        v9PendingPreview = com.photoai.prioritymode.v9.StatementParser.applyFuzzyDeduplication(outcome.result, existingItems)
                     }
                     is com.photoai.prioritymode.v9.StatementReadOutcome.PasswordRequired -> {
                         v9PendingPdfUri = outcome.uri
@@ -410,7 +545,8 @@ class MainActivity : AppCompatActivity() {
         v9StatementError = null
         refreshV9Snapshot()
         val learned = MoneySupport.learnedCategories(this)
-        val existingFps = com.photoai.prioritymode.v9.StatementParser.buildExistingFingerprints(currentExpenseItems())
+        val existingItems = currentExpenseItems()
+        val existingFps = com.photoai.prioritymode.v9.StatementParser.buildExistingFingerprints(existingItems)
         Thread({
             val parsed = try {
                 val first = raw.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
@@ -428,7 +564,7 @@ class MainActivity : AppCompatActivity() {
                 if (parsed == null) {
                     v9StatementError = "Could not parse the pasted text."
                 } else {
-                    v9PendingPreview = parsed
+                    v9PendingPreview = com.photoai.prioritymode.v9.StatementParser.applyFuzzyDeduplication(parsed, existingItems)
                 }
                 refreshV9Snapshot()
             }
@@ -710,6 +846,10 @@ class MainActivity : AppCompatActivity() {
                 recurringCheckInLastMonth = RecurringCheckInScheduler.lastCompletedMonth(this),
                 recurringCheckInSnoozeUntil = RecurringCheckInScheduler.snoozeUntil(this),
                 recurringCheckInNotifEnabled = RecurringCheckInScheduler.isNotifEnabled(this),
+                incomeEntries = MoneySupport.incomeEntries(this),
+                savingsGoals = MoneySupport.savingsGoals(this),
+                importBatches = MoneySupport.importBatches(this),
+                billLeadDays = MoneySupport.billLeadDays(this),
                 dataVersion = v9RefreshSeq
             )
         } catch (e: Exception) {
@@ -938,6 +1078,9 @@ class MainActivity : AppCompatActivity() {
         onParsePastedStatement = { raw -> processPastedStatement(raw) },
         onCommitStatementImport = { items ->
             val rows = MoneySupport.rows(this)
+            val nowMs = System.currentTimeMillis()
+            val batchTag = "imp_$nowMs"
+            val sourceLabel = items.firstOrNull()?.source?.label ?: "Statement"
             items.forEach { tx ->
                 rows.put(
                     org.json.JSONObject()
@@ -946,10 +1089,23 @@ class MainActivity : AppCompatActivity() {
                         .put("category", tx.category)
                         .put("date", tx.dateIso)
                         .put("source", tx.source.name.lowercase(Locale.US))
+                        .put("importBatch", batchTag)
                 )
                 MoneySupport.learnCategory(this, tx.merchant, tx.category)
             }
             MoneySupport.saveRows(this, rows)
+            if (items.isNotEmpty()) {
+                val batches = listOf(
+                    com.photoai.prioritymode.v9.ImportBatchRecord(
+                        id = nowMs,
+                        timestampMs = nowMs,
+                        sourceLabel = sourceLabel,
+                        addedCount = items.size,
+                        batchTag = batchTag
+                    )
+                ) + MoneySupport.importBatches(this)
+                MoneySupport.saveImportBatches(this, batches)
+            }
             v9PendingPreview = null
             Toast.makeText(this, "Imported ${items.size} spends & updated local AI", Toast.LENGTH_LONG).show()
             val updatedItems = currentExpenseItems()
@@ -1156,6 +1312,105 @@ class MainActivity : AppCompatActivity() {
         },
         onExportExpensesCsv = { exportExpensesCsv() },
         onExportTasksCsv = { exportTasksCsvShare() },
+        onSaveIncomeEntry = { id, title, amount, source, dateIso, note ->
+            val current = MoneySupport.incomeEntries(this).toMutableList()
+            val clean = com.photoai.prioritymode.v9.IncomeEntry(
+                id = id ?: System.currentTimeMillis(),
+                title = title.trim().ifBlank { source },
+                amount = amount.coerceAtLeast(0.0),
+                source = source,
+                dateIso = dateIso.ifBlank { Store.today() },
+                note = note.trim()
+            )
+            if (id != null) {
+                val idx = current.indexOfFirst { it.id == id }
+                if (idx >= 0) current[idx] = clean else current.add(clean)
+            } else {
+                current.add(clean)
+            }
+            MoneySupport.saveIncomeEntries(this, current)
+            Toast.makeText(this, "Income entry saved", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onDeleteIncomeEntry = { id ->
+            val updated = MoneySupport.incomeEntries(this).filterNot { it.id == id }
+            MoneySupport.saveIncomeEntries(this, updated)
+            Toast.makeText(this, "Income entry removed", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onSaveSavingsGoal = { id, title, targetAmount, savedAmount, targetMonth ->
+            val current = MoneySupport.savingsGoals(this).toMutableList()
+            val clean = com.photoai.prioritymode.v9.SavingsGoal(
+                id = id ?: System.currentTimeMillis(),
+                title = title.trim().ifBlank { "Savings Goal" },
+                targetAmount = targetAmount.coerceAtLeast(1.0),
+                savedAmount = savedAmount.coerceAtLeast(0.0),
+                targetMonth = targetMonth.ifBlank { com.photoai.prioritymode.v9.MoneyPlanner.shiftMonth(com.photoai.prioritymode.v9.MoneyPlanner.currentMonthKey(), 6) }
+            )
+            if (id != null) {
+                val idx = current.indexOfFirst { it.id == id }
+                if (idx >= 0) current[idx] = clean else current.add(clean)
+            } else {
+                current.add(clean)
+            }
+            MoneySupport.saveSavingsGoals(this, current)
+            Toast.makeText(this, "Savings goal saved", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onDeleteSavingsGoal = { id ->
+            val updated = MoneySupport.savingsGoals(this).filterNot { it.id == id }
+            MoneySupport.saveSavingsGoals(this, updated)
+            Toast.makeText(this, "Savings goal deleted", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onAddGoalContribution = { goalId, amount ->
+            val current = MoneySupport.savingsGoals(this).map { g ->
+                if (g.id == goalId) g.copy(savedAmount = (g.savedAmount + amount).coerceAtLeast(0.0)) else g
+            }
+            MoneySupport.saveSavingsGoals(this, current)
+            Toast.makeText(this, "Goal updated (+₹${amount.toInt()})", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onSaveMerchantRule = { merchantKey, category ->
+            MoneySupport.learnCategory(this, merchantKey, category)
+            Toast.makeText(this, "Saved AI rule: $merchantKey → $category", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onDeleteMerchantRule = { merchantKey ->
+            MoneySupport.deleteMerchantRule(this, merchantKey)
+            Toast.makeText(this, "Removed AI rule", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onUndoLastImport = {
+            val batches = MoneySupport.importBatches(this)
+            val last = batches.firstOrNull()
+            if (last == null) {
+                Toast.makeText(this, "No recent import to undo", Toast.LENGTH_SHORT).show()
+            } else {
+                val rows = MoneySupport.rows(this)
+                val kept = org.json.JSONArray()
+                var removed = 0
+                for (i in 0 until rows.length()) {
+                    val o = rows.optJSONObject(i) ?: continue
+                    if (o.optString("importBatch", "") == last.batchTag) {
+                        removed++
+                    } else {
+                        kept.put(o)
+                    }
+                }
+                MoneySupport.saveRows(this, kept)
+                MoneySupport.saveImportBatches(this, batches.drop(1))
+                Toast.makeText(this, "Undid ${last.sourceLabel} import ($removed removed)", Toast.LENGTH_LONG).show()
+                refreshV9Snapshot()
+            }
+        },
+        onSetBillLeadDays = { days ->
+            MoneySupport.setBillLeadDays(this, days)
+            val label = if (days == 0) "due day" else "${days}d before due date"
+            Toast.makeText(this, "Bill alerts set to $label", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onExportIcsCalendar = { exportIcsCalendar() },
         onAddDate = { dateDialog() },
         onOpenTamilCalendar = { v9ShortcutActionState.value = "calendar" },
         onLoadCalendarMonth = { year, month1 -> loadV9CalendarMonth(year, month1) },
@@ -1460,83 +1715,7 @@ class MainActivity : AppCompatActivity() {
         handleIncomingExpenseShare()
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_HOME_ROLE) {
-            Store.setBool(this, "home_role_request_open", false)
-            if (isPriorityHomeRoleHeld()) {
-                finishPriorityModeActivation()
-            } else {
-                Toast.makeText(this, "Priority Mode was not selected as Home. Tap Enter and approve it in Android's Home-app chooser.", Toast.LENGTH_LONG).show()
-                render()
-            }
-            return
-        }
-        if (resultCode != RESULT_OK || data == null) return
-        when (requestCode) {
-            REQ_VOICE -> {
-                val spoken = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-                if (!spoken.isNullOrBlank()) voiceTarget?.setText(spoken)
-            }
-            REQ_CSV_EXPORT -> {
-                val uri = data.data ?: return
-                try {
-                    val csv = PriorityLogic.exportExpensesCsv(expenseRows())
-                    contentResolver.openOutputStream(uri)?.use { it.write(csv.toByteArray(Charsets.UTF_8)) }
-                    Toast.makeText(this, "Expenses exported to CSV", Toast.LENGTH_LONG).show()
-                } catch (e: Exception) {
-                    Toast.makeText(this, "CSV export failed: ${e.message}", Toast.LENGTH_LONG).show()
-                }
-            }
-            REQ_BACKUP_EXPORT -> {
-                val uri = data.data ?: return
-                val input = EditText(this).apply { hint = "At least 8 characters"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
-                AlertDialog.Builder(this).setTitle("Encrypt backup").setMessage("Choose a password. You will need it to restore this file.")
-                    .setView(input).setPositiveButton("Encrypt & save") { _, _ ->
-                        val password = input.text.toString().toCharArray()
-                        try {
-                            val encrypted = FeatureExtras.encryptedBackup(this, password)
-                            contentResolver.openOutputStream(uri)?.use { it.write(encrypted.toByteArray(Charsets.UTF_8)) }
-                            Toast.makeText(this, "Encrypted backup exported", Toast.LENGTH_LONG).show()
-                        } catch (e: Exception) { Toast.makeText(this, "Backup failed: ${e.message}", Toast.LENGTH_LONG).show() }
-                        finally { password.fill('\u0000') }
-                    }.setNegativeButton("Cancel", null).show()
-            }
-            REQ_BACKUP_IMPORT -> try {
-                val uri = data.data ?: return
-                val json = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read file")
-                if (org.json.JSONObject(json).optString("format") == "priority-mode-encrypted-v1") {
-                    val input = EditText(this).apply { hint = "Backup password"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
-                    AlertDialog.Builder(this).setTitle("Unlock backup").setView(input)
-                        .setPositiveButton("Restore") { _, _ ->
-                            val password = input.text.toString().toCharArray()
-                            try {
-                                FeatureExtras.restoreEncrypted(this, json, password)
-                                Scheduler.rescheduleAll(this); render()
-                                Toast.makeText(this, "Backup restored", Toast.LENGTH_LONG).show()
-                            } catch (e: Exception) { Toast.makeText(this, "Restore failed: ${e.message}", Toast.LENGTH_LONG).show() }
-                            finally { password.fill('\u0000') }
-                        }.setNegativeButton("Cancel", null).show()
-                } else {
-                    AlertDialog.Builder(this)
-                        .setTitle("Restore older backup?")
-                        .setMessage("This will replace the matching Priority Mode data currently on this phone. Your existing data will not be merged. Continue only if you want to restore this older-version backup.")
-                        .setPositiveButton("Restore") { _, _ ->
-                            try {
-                                FeatureExtras.restore(this, json)
-                                Scheduler.rescheduleAll(this)
-                                render()
-                                Toast.makeText(this, "Older-version backup restored", Toast.LENGTH_LONG).show()
-                            } catch (e: Exception) {
-                                Toast.makeText(this, "Restore failed: ${e.message}", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
-                }
-            } catch (e: Exception) { Toast.makeText(this, "Restore failed: ${e.message}", Toast.LENGTH_LONG).show() }
-        }
-    }
+    // Activity results are handled via modern ActivityResultContracts launchers registered above.
 
     // ---------------- search ----------------
     private fun showSearch(q: String) {
@@ -2934,11 +3113,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun exportExpensesCsv() {
         try {
-            startActivityForResult(
+            csvExportLauncher.launch(
                 Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/csv")
                     .addCategory(Intent.CATEGORY_OPENABLE)
-                    .putExtra(Intent.EXTRA_TITLE, "priority-mode-expenses-${Store.today()}.csv"),
-                REQ_CSV_EXPORT
+                    .putExtra(Intent.EXTRA_TITLE, "priority-mode-expenses-${Store.today()}.csv")
             )
         } catch (_: Exception) {
             Toast.makeText(this, "No file picker available to save CSV", Toast.LENGTH_LONG).show()
@@ -3397,7 +3575,7 @@ class MainActivity : AppCompatActivity() {
                 if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_HOME)) {
                     // Track the round-trip so the app can verify the user's choice.
                     Store.setBool(this, "home_role_request_open", true)
-                    startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_HOME), REQ_HOME_ROLE)
+                    homeRoleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_HOME))
                     return
                 }
             } catch (e: Exception) {
@@ -4482,9 +4660,11 @@ class MainActivity : AppCompatActivity() {
         voiceTarget = title
         val voiceBtn = btn("🎙 Speak task") {
             try {
-                startActivityForResult(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault()), REQ_VOICE)
+                voiceLauncher.launch(
+                    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                )
             } catch (e: Exception) { Toast.makeText(this, "Speech recognition is not available", Toast.LENGTH_SHORT).show() }
         }
         val prio = Spinner(this).apply {
@@ -4925,11 +5105,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun backupExport() {
-        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
-            .putExtra(Intent.EXTRA_TITLE, "priority-mode-backup.pmbackup"), REQ_BACKUP_EXPORT)
+        backupExportLauncher.launch(
+            Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, "priority-mode-backup.pmbackup")
+        )
     }
     private fun backupImport() {
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE), REQ_BACKUP_IMPORT)
+        backupImportLauncher.launch(
+            Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE)
+        )
     }
 
     private fun appearanceSettingsDialog() {

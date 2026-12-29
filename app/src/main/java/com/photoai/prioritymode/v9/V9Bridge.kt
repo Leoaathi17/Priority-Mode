@@ -89,6 +89,10 @@ data class V9Snapshot(
     val recurringCheckInLastMonth: String = "",
     val recurringCheckInSnoozeUntil: Long = 0L,
     val recurringCheckInNotifEnabled: Boolean = true,
+    val incomeEntries: List<IncomeEntry> = emptyList(),
+    val savingsGoals: List<SavingsGoal> = emptyList(),
+    val importBatches: List<ImportBatchRecord> = emptyList(),
+    val billLeadDays: Int = 1,
     val dataVersion: Int = 0
 )
 
@@ -169,6 +173,16 @@ data class V9Actions(
     val onToggleRecurringCheckInNotif: (Boolean) -> Unit,
     val onExportExpensesCsv: () -> Unit,
     val onExportTasksCsv: () -> Unit,
+    val onSaveIncomeEntry: (id: Long?, title: String, amount: Double, source: String, dateIso: String, note: String) -> Unit,
+    val onDeleteIncomeEntry: (Long) -> Unit,
+    val onSaveSavingsGoal: (id: Long?, title: String, targetAmount: Double, savedAmount: Double, targetMonth: String) -> Unit,
+    val onDeleteSavingsGoal: (Long) -> Unit,
+    val onAddGoalContribution: (goalId: Long, amount: Double) -> Unit,
+    val onSaveMerchantRule: (merchantKey: String, category: String) -> Unit,
+    val onDeleteMerchantRule: (merchantKey: String) -> Unit,
+    val onUndoLastImport: () -> Unit,
+    val onSetBillLeadDays: (Int) -> Unit,
+    val onExportIcsCalendar: () -> Unit,
     val onAddDate: () -> Unit,
     val onOpenTamilCalendar: () -> Unit,
     val onLoadCalendarMonth: (year: Int, month1Based: Int) -> Unit,

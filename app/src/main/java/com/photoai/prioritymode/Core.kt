@@ -365,6 +365,7 @@ object Scheduler {
         Store.tasks(c).filter { !it.done }.forEach { schedule(c, it) }
         Store.dates(c).forEach { scheduleDate(c, it) }
         scheduleBriefing(c)
+        try { MoneySupport.scheduleAllBillReminders(c) } catch (_: Exception) {}
     }
 }
 
@@ -594,13 +595,52 @@ object Notifier {
         val all = Store.tasks(c).filter { !it.done }
         val plan = all.filter { it.planDay == Store.today() }
             .sortedByDescending { it.priority }
-        if (all.isEmpty()) return
-        val lines = if (plan.isNotEmpty()) plan.mapIndexed { i, t -> "${if (i < 3) "★" else "•"} ${t.title}" }
-        else listOf("No plan set for today. ${all.size} task(s) pending.")
+
+        val todayDay = Calendar.getInstance().get(Calendar.DAY_OF_MONTH)
+        val upcomingBills = mutableListOf<String>()
+        try {
+            val bills = MoneySupport.recurringBills(c)
+            for (i in 0 until bills.length()) {
+                val b = bills.optJSONObject(i) ?: continue
+                val dueDay = b.optInt("day", -1)
+                val diff = dueDay - todayDay
+                if (diff in 0..3) {
+                    val whenLabel = if (diff == 0) "today" else "in ${diff}d"
+                    val amt = String.format(Locale.US, "%.0f", b.optDouble("amount", 0.0))
+                    upcomingBills.add("₹$amt ${b.optString("title", "Bill")} ($whenLabel)")
+                }
+            }
+        } catch (_: Exception) {}
+
+        val water = try { WaterReminder.state(c) } catch (_: Exception) { null }
+        if (all.isEmpty() && upcomingBills.isEmpty() && (water == null || !water.enabled)) return
+
+        val lines = mutableListOf<String>()
+        if (plan.isNotEmpty()) {
+            plan.take(4).forEachIndexed { i, t -> lines.add("${if (i < 3) "★" else "•"} ${t.title}") }
+            if (plan.size > 4) lines.add("+${plan.size - 4} more task(s) today")
+        } else if (all.isNotEmpty()) {
+            lines.add("${all.size} pending task(s) — pick today's top 3")
+        }
+        if (upcomingBills.isNotEmpty()) {
+            lines.add("Bills due soon: ${upcomingBills.take(3).joinToString(", ")}")
+        }
+        if (water != null && water.enabled) {
+            lines.add("Water goal: ${water.glassesToday}/${water.dailyGoal} glasses")
+        }
+
+        val summaryTitle = buildString {
+            append("Good morning")
+            val parts = mutableListOf<String>()
+            if (plan.isNotEmpty()) parts.add("${plan.size} task${if (plan.size == 1) "" else "s"}")
+            if (upcomingBills.isNotEmpty()) parts.add("${upcomingBills.size} bill${if (upcomingBills.size == 1) "" else "s"}")
+            if (parts.isNotEmpty()) append(" · ${parts.joinToString(" · ")}")
+        }
+
         val n = NotificationCompat.Builder(c, "briefing_v2")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(if (plan.isNotEmpty()) "Good morning · Top ${minOf(3, plan.size)} must-dos" else "Good morning – today's plan")
-            .setContentText(lines.first())
+            .setContentTitle(summaryTitle)
+            .setContentText(lines.firstOrNull() ?: "Have a focused day")
             .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
             .setContentIntent(openMain(c))
             .setAutoCancel(true)

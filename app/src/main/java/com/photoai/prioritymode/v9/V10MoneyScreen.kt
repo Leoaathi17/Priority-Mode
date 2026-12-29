@@ -115,7 +115,10 @@ fun MoneyTabScreen(
     onOpenIncomeSheet: () -> Unit,
     onOpenRecurringCheckIn: () -> Unit,
     autoPromptAllowed: Boolean,
-    onMarkAutoPrompted: () -> Unit
+    onMarkAutoPrompted: () -> Unit,
+    onOpenIncomeLedger: () -> Unit = onOpenIncomeSheet,
+    onOpenSavingsGoals: () -> Unit = {},
+    onOpenMerchantRules: () -> Unit = {}
 ) {
     val c = LocalPmColors.current
     val cfg = LocalAppearance.current
@@ -132,16 +135,32 @@ fun MoneyTabScreen(
     var aiQuestion by remember { mutableStateOf("") }
     var aiAnswer by remember { mutableStateOf("") }
 
+    val effectiveIncome = remember(snap.incomeEntries, snap.monthlyIncome, selectedMonth, snap.dataVersion) {
+        V14MoneyEngines.effectiveIncomeForMonth(snap.incomeEntries, selectedMonth, snap.monthlyIncome)
+    }
+
+    val monthlyGoalTarget = remember(snap.savingsGoals, selectedMonth, snap.dataVersion) {
+        V14MoneyEngines.totalMonthlyGoalTarget(snap.savingsGoals, selectedMonth)
+    }
+
+    val cashflowTrend = remember(snap.expenses, snap.incomeEntries, snap.monthlyIncome, selectedMonth, snap.dataVersion) {
+        V14MoneyEngines.buildCashflowTrend(snap.expenses, snap.incomeEntries, snap.monthlyIncome, selectedMonth, 6)
+    }
+
+    val topDrift = remember(snap.expenses, selectedMonth, snap.dataVersion) {
+        V14MoneyEngines.buildCategoryDrift(snap.expenses, selectedMonth).firstOrNull { it.previousSpent > 0.0 }
+    }
+
     val monthSnap = remember(
         snap.expenses, snap.recurringBills, snap.monthlyBudgetLimit,
-        snap.categoryBudgets, snap.monthlyIncome, selectedMonth, snap.dataVersion
+        snap.categoryBudgets, effectiveIncome, selectedMonth, snap.dataVersion
     ) {
         MoneyPlanner.buildMonthSnapshot(
             allExpenses = snap.expenses,
             recurringBills = snap.recurringBills,
             monthlyBudget = snap.monthlyBudgetLimit,
             categoryBudgets = snap.categoryBudgets,
-            monthlyIncome = snap.monthlyIncome,
+            monthlyIncome = effectiveIncome,
             monthKey = selectedMonth
         )
     }
@@ -153,12 +172,12 @@ fun MoneyTabScreen(
         }
     }
 
-    val aiReport = remember(snap.expenses, snap.learnedMerchantCats, currentBudgetsMap, sym, snap.monthlyIncome, snap.dataVersion) {
-        LocalExpenseAI.analyze(snap.expenses, snap.learnedMerchantCats, currentBudgetsMap, sym, monthlyIncome = snap.monthlyIncome)
+    val aiReport = remember(snap.expenses, snap.learnedMerchantCats, currentBudgetsMap, sym, effectiveIncome, snap.dataVersion) {
+        LocalExpenseAI.analyze(snap.expenses, snap.learnedMerchantCats, currentBudgetsMap, sym, monthlyIncome = effectiveIncome)
     }
 
-    val autoPlan = remember(snap.expenses, snap.recurringBills, snap.monthlyIncome, targetSavingsPct, selectedMonth, snap.dataVersion) {
-        MoneyPlanner.autoPlanMonth(snap.expenses, snap.recurringBills, snap.monthlyIncome, targetSavingsPct, selectedMonth)
+    val autoPlan = remember(snap.expenses, snap.recurringBills, effectiveIncome, targetSavingsPct, selectedMonth, snap.dataVersion) {
+        MoneyPlanner.autoPlanMonth(snap.expenses, snap.recurringBills, effectiveIncome, targetSavingsPct, selectedMonth)
     }
 
     // Editable envelope overrides for 1-tap Auto-Plan customization
@@ -551,6 +570,123 @@ fun MoneyTabScreen(
                         }
                     }
                 }
+
+                // 5. Compact 6-Month Cashflow Trend (Income vs Spend + MoM Drift)
+                if (cashflowTrend.any { it.spent > 0.0 || it.income > 0.0 }) {
+                    item(key = "ov_trend") {
+                        val maxVal = cashflowTrend.maxOf { maxOf(it.spent, it.income) }.coerceAtLeast(1.0)
+                        PmCard(padding = PaddingValues(14.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("6-MONTH CASHFLOW", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = c.muted)
+                                if (topDrift != null && topDrift.deltaPct != null) {
+                                    val sign = if (topDrift.deltaPct >= 0) "+" else ""
+                                    val driftTone = if (topDrift.deltaPct > 10.0) c.high else if (topDrift.deltaPct < -5.0) c.low else c.muted
+                                    Text(
+                                        "${topDrift.category} $sign${topDrift.deltaPct.toInt()}% MoM",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = driftTone
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                Modifier.fillMaxWidth().height(72.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                cashflowTrend.forEach { pt ->
+                                    val incFrac = (pt.income / maxVal).toFloat().coerceIn(0f, 1f)
+                                    val spFrac = (pt.spent / maxVal).toFloat().coerceIn(0f, 1f)
+                                    val isSel = pt.monthKey == selectedMonth
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.weight(1f).clickable { selectedMonth = pt.monthKey }
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            verticalAlignment = Alignment.Bottom,
+                                            modifier = Modifier.height(50.dp)
+                                        ) {
+                                            Box(
+                                                Modifier.width(7.dp).height((incFrac * 46f).coerceAtLeast(if (pt.income > 0) 4f else 0f).dp)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(c.low.copy(alpha = if (isSel) 0.95f else 0.45f))
+                                            )
+                                            Box(
+                                                Modifier.width(7.dp).height((spFrac * 46f).coerceAtLeast(if (pt.spent > 0) 4f else 0f).dp)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(if (isSel) c.accent else c.muted.copy(alpha = 0.45f))
+                                            )
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            pt.shortLabel,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isSel) c.text else c.muted
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(c.low))
+                                    Text("Income", fontSize = 10.sp, color = c.muted)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(c.accent))
+                                    Text("Spent", fontSize = 10.sp, color = c.muted)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 6. Compact Savings Goals Strip
+                item(key = "ov_goals") {
+                    val topGoal = snap.savingsGoals.firstOrNull { it.remainingAmount > 0.0 } ?: snap.savingsGoals.firstOrNull()
+                    PmCard(padding = PaddingValues(14.dp), onClick = onOpenSavingsGoals) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(Modifier.weight(1f)) {
+                                Text("SAVINGS GOALS", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = c.muted)
+                                if (topGoal != null) {
+                                    Text(
+                                        "${topGoal.title} · ${(topGoal.progress * 100).toInt()}%",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.text
+                                    )
+                                    Text(
+                                        "Set aside ${formatCurrency(monthlyGoalTarget, sym, hide)}/mo across ${snap.savingsGoals.size} goal(s)",
+                                        fontSize = 11.sp,
+                                        color = c.muted
+                                    )
+                                } else {
+                                    Text("Set a savings target", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = c.text)
+                                    Text("Emergency fund, trip, or big purchase", fontSize = 11.sp, color = c.muted)
+                                }
+                            }
+                            Text(
+                                if (topGoal != null) "Manage ›" else "+ Add ›",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.accent
+                            )
+                        }
+                        if (topGoal != null) {
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { topGoal.progress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                                color = c.low,
+                                trackColor = c.border,
+                                strokeCap = StrokeCap.Round
+                            )
+                        }
+                    }
+                }
             }
 
             // =========================================================================
@@ -568,10 +704,10 @@ fun MoneyTabScreen(
                                 shape = RoundedCornerShape(999.dp),
                                 color = c.surface,
                                 border = BorderStroke(1.dp, c.border),
-                                onClick = onOpenIncomeSheet
+                                onClick = onOpenIncomeLedger
                             ) {
                                 Text(
-                                    if (snap.monthlyIncome > 0.0) "Inc ${formatCurrency(snap.monthlyIncome, sym, hide)}" else "+ Income",
+                                    if (effectiveIncome > 0.0) "Inc ${formatCurrency(effectiveIncome, sym, hide)}" else "+ Income",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = c.accent,
@@ -675,22 +811,38 @@ fun MoneyTabScreen(
 
                 // Compact Tools Pill Row
                 item(key = "ap_tools") {
+                    val lastBatch = snap.importBatches.firstOrNull()
+                    val toolPills = buildList {
+                        add("Upload PDF/XLSX" to { actions.onPickStatementFile() })
+                        add("Paste Text" to onOpenPasteStatement)
+                        add("Income Ledger" to onOpenIncomeLedger)
+                        add("Savings Goals" to onOpenSavingsGoals)
+                        add("AI Rules (${snap.learnedMerchantCats.size})" to onOpenMerchantRules)
+                        add("Auto-Tag Other" to { actions.onAutoRecategorizeOther() })
+                        add("Check-In EMIs" to onOpenRecurringCheckIn)
+                        add("Share Report" to { actions.onShareAiReport(LocalExpenseAI.formatShareSummary(aiReport, sym)) })
+                        add("Export CSV" to { actions.onExportExpensesCsv() })
+                        add("Export .ics" to { actions.onExportIcsCalendar() })
+                        if (lastBatch != null) {
+                            add("Undo Import (${lastBatch.addedCount})" to { actions.onUndoLastImport() })
+                        }
+                    }
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            "Upload PDF/XLSX" to { actions.onPickStatementFile() },
-                            "Paste Text" to onOpenPasteStatement,
-                            "Auto-Tag Other" to { actions.onAutoRecategorizeOther() },
-                            "Check-In EMIs" to onOpenRecurringCheckIn,
-                            "Share Report" to { actions.onShareAiReport(LocalExpenseAI.formatShareSummary(aiReport, sym)) },
-                            "Export CSV" to { actions.onExportExpensesCsv() }
-                        ).forEach { (label, fn) ->
+                        toolPills.forEach { (label, fn) ->
+                            val isUndo = label.startsWith("Undo Import")
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = c.surface,
-                                border = BorderStroke(1.dp, c.border),
+                                color = if (isUndo) c.high.copy(alpha = 0.14f) else c.surface,
+                                border = BorderStroke(1.dp, if (isUndo) c.high else c.border),
                                 onClick = fn
                             ) {
-                                Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = c.text, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                                Text(
+                                    label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isUndo) c.high else c.text,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
                             }
                         }
                     }

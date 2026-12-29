@@ -71,6 +71,129 @@ object MoneySupport {
     fun recurringBills(c: Context): JSONArray = PriorityLogic.safeJsonArray(prefs(c).getString("recurring_bills", "[]"))
     fun saveRecurringBills(c: Context, arr: JSONArray) { prefs(c).edit().putString("recurring_bills", arr.toString()).apply() }
 
+    // ------------------------------------------------------------------
+    // V14: Income & Credit Ledger, Savings Goals, Merchant Rules, Batches
+    // ------------------------------------------------------------------
+
+    fun incomeEntries(c: Context): List<com.photoai.prioritymode.v9.IncomeEntry> {
+        val arr = PriorityLogic.safeJsonArray(prefs(c).getString("income_entries", "[]"))
+        val out = mutableListOf<com.photoai.prioritymode.v9.IncomeEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val amt = o.optDouble("amount", 0.0)
+            if (!amt.isFinite() || amt <= 0.0) continue
+            out.add(
+                com.photoai.prioritymode.v9.IncomeEntry(
+                    id = o.optLong("id", i.toLong() + 1L),
+                    title = o.optString("title", "Income"),
+                    amount = amt,
+                    source = o.optString("source", "Salary"),
+                    dateIso = o.optString("date", Store.today()),
+                    note = o.optString("note", "")
+                )
+            )
+        }
+        return out.sortedByDescending { it.dateIso }
+    }
+
+    fun saveIncomeEntries(c: Context, list: List<com.photoai.prioritymode.v9.IncomeEntry>) {
+        val arr = JSONArray()
+        list.forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("id", e.id)
+                    .put("title", e.title)
+                    .put("amount", e.amount)
+                    .put("source", e.source)
+                    .put("date", e.dateIso)
+                    .put("note", e.note)
+            )
+        }
+        prefs(c).edit().putString("income_entries", arr.toString()).apply()
+    }
+
+    fun savingsGoals(c: Context): List<com.photoai.prioritymode.v9.SavingsGoal> {
+        val arr = PriorityLogic.safeJsonArray(prefs(c).getString("savings_goals", "[]"))
+        val out = mutableListOf<com.photoai.prioritymode.v9.SavingsGoal>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val target = o.optDouble("targetAmount", 0.0)
+            if (!target.isFinite() || target <= 0.0) continue
+            out.add(
+                com.photoai.prioritymode.v9.SavingsGoal(
+                    id = o.optLong("id", i.toLong() + 1L),
+                    title = o.optString("title", "Goal"),
+                    targetAmount = target,
+                    savedAmount = o.optDouble("savedAmount", 0.0).coerceAtLeast(0.0),
+                    targetMonth = o.optString("targetMonth", com.photoai.prioritymode.v9.MoneyPlanner.shiftMonth(com.photoai.prioritymode.v9.MoneyPlanner.currentMonthKey(), 6))
+                )
+            )
+        }
+        return out
+    }
+
+    fun saveSavingsGoals(c: Context, list: List<com.photoai.prioritymode.v9.SavingsGoal>) {
+        val arr = JSONArray()
+        list.forEach { g ->
+            arr.put(
+                JSONObject()
+                    .put("id", g.id)
+                    .put("title", g.title)
+                    .put("targetAmount", g.targetAmount)
+                    .put("savedAmount", g.savedAmount.coerceAtLeast(0.0))
+                    .put("targetMonth", g.targetMonth)
+            )
+        }
+        prefs(c).edit().putString("savings_goals", arr.toString()).apply()
+    }
+
+    fun deleteMerchantRule(c: Context, key: String) {
+        val o = PriorityLogic.safeJsonObject(prefs(c).getString("merchant_cats", "{}"))
+        o.remove(key)
+        prefs(c).edit().putString("merchant_cats", o.toString()).apply()
+    }
+
+    fun importBatches(c: Context): List<com.photoai.prioritymode.v9.ImportBatchRecord> {
+        val arr = PriorityLogic.safeJsonArray(prefs(c).getString("import_batches", "[]"))
+        val out = mutableListOf<com.photoai.prioritymode.v9.ImportBatchRecord>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val tag = o.optString("batchTag", "")
+            if (tag.isBlank()) continue
+            out.add(
+                com.photoai.prioritymode.v9.ImportBatchRecord(
+                    id = o.optLong("id", 0L),
+                    timestampMs = o.optLong("timestampMs", 0L),
+                    sourceLabel = o.optString("sourceLabel", "Statement"),
+                    addedCount = o.optInt("addedCount", 0),
+                    batchTag = tag
+                )
+            )
+        }
+        return out.sortedByDescending { it.timestampMs }
+    }
+
+    fun saveImportBatches(c: Context, list: List<com.photoai.prioritymode.v9.ImportBatchRecord>) {
+        val arr = JSONArray()
+        list.take(20).forEach { b ->
+            arr.put(
+                JSONObject()
+                    .put("id", b.id)
+                    .put("timestampMs", b.timestampMs)
+                    .put("sourceLabel", b.sourceLabel)
+                    .put("addedCount", b.addedCount)
+                    .put("batchTag", b.batchTag)
+            )
+        }
+        prefs(c).edit().putString("import_batches", arr.toString()).apply()
+    }
+
+    fun billLeadDays(c: Context): Int = prefs(c).getInt("bill_lead_days", 1).coerceIn(0, 7)
+    fun setBillLeadDays(c: Context, days: Int) {
+        prefs(c).edit().putInt("bill_lead_days", days.coerceIn(0, 7)).apply()
+        scheduleAllBillReminders(c)
+    }
+
     fun manageBudgetsDialog(a: Activity, onChanged: () -> Unit) {
         val current = budgets(a)
         val keys = listOf("MONTHLY_TOTAL") + CATEGORIES
@@ -242,16 +365,24 @@ object MoneySupport {
     }
 
     fun scheduleNextBillReminder(c: Context, id: Long, title: String, dayOfMonth: Int) {
+        val leadDays = billLeadDays(c)
         val now = Calendar.getInstance()
         val target = Calendar.getInstance().apply {
             set(Calendar.DAY_OF_MONTH, dayOfMonth.coerceIn(1, 28))
             set(Calendar.HOUR_OF_DAY, 9); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= now.timeInMillis) add(Calendar.MONTH, 1)
+            if (leadDays > 0) add(Calendar.DAY_OF_MONTH, -leadDays)
+            if (timeInMillis <= now.timeInMillis) {
+                add(Calendar.DAY_OF_MONTH, leadDays)
+                add(Calendar.MONTH, 1)
+                set(Calendar.DAY_OF_MONTH, dayOfMonth.coerceIn(1, 28))
+                if (leadDays > 0) add(Calendar.DAY_OF_MONTH, -leadDays)
+            }
         }
         val intent = Intent(c, ExpenseReminderReceiver::class.java)
             .putExtra("id", id)
             .putExtra("title", title)
             .putExtra("recurringDay", dayOfMonth)
+            .putExtra("leadDays", leadDays)
         val pi = PendingIntent.getBroadcast(
             c, (id % 1_000_000_000L).toInt(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -259,6 +390,24 @@ object MoneySupport {
         val am = c.getSystemService(AlarmManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= 23) am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target.timeInMillis, pi)
         else am.set(AlarmManager.RTC_WAKEUP, target.timeInMillis, pi)
+    }
+
+    fun scheduleAllBillReminders(c: Context) {
+        val bills = recurringBills(c)
+        for (i in 0 until bills.length()) {
+            val b = bills.optJSONObject(i) ?: continue
+            val id = b.optLong("id", 0L)
+            if (id == 0L) continue
+            val day = b.optInt("day", 1)
+            val title = b.optString("title", "Bill")
+            val amt = b.optDouble("amount", 0.0)
+            scheduleNextBillReminder(
+                c,
+                id,
+                "$title (₹${String.format(Locale.getDefault(), "%.0f", amt)})",
+                day
+            )
+        }
     }
 
     fun cancelExpenseReminder(c: Context, id: Long) {

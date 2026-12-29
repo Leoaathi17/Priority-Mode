@@ -255,7 +255,10 @@ fun RemindersAndToneSheet(
     onPickCustomTone: () -> Unit,
     onToggleQuietHigh: (Boolean) -> Unit,
     onOpenQuietHoursPicker: () -> Unit,
-    onTestAlert: () -> Unit
+    onTestAlert: () -> Unit,
+    billLeadDays: Int = 1,
+    onSetBillLeadDays: (Int) -> Unit = {},
+    onExportIcsCalendar: () -> Unit = {}
 ) {
     val c = LocalPmColors.current
     ModalBottomSheet(
@@ -335,6 +338,33 @@ fun RemindersAndToneSheet(
                     onCheckedChange = onToggleQuietHigh,
                     colors = SwitchDefaults.colors(checkedThumbColor = c.onAccent, checkedTrackColor = c.accent)
                 )
+            }
+
+            SectionLabel("BILL & EMI PRE-ALERTS")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Due day", 1 to "1d before", 3 to "3d before").forEach { (days, label) ->
+                    val active = billLeadDays == days
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (active) c.accent else c.surfaceSoft,
+                        border = BorderStroke(1.dp, if (active) c.accent else c.border),
+                        onClick = { onSetBillLeadDays(days) }
+                    ) {
+                        Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (active) c.onAccent else c.text)
+                        }
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onExportIcsCalendar,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, c.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Export Bills & Tasks (.ics Calendar)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.text)
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

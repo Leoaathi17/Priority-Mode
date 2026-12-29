@@ -118,6 +118,9 @@ fun PriorityV9App(
     var showRecurringCheckInSheet by remember { mutableStateOf(false) }
     var autoAskedRecurringThisSession by remember { mutableStateOf(false) }
     var showBillEditorSheet by remember { mutableStateOf(false) }
+    var showIncomeLedgerSheet by remember { mutableStateOf(false) }
+    var showSavingsGoalsSheet by remember { mutableStateOf(false) }
+    var showMerchantRulesSheet by remember { mutableStateOf(false) }
     var editingBill by remember { mutableStateOf<RecurringBillItem?>(null) }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -276,6 +279,9 @@ fun PriorityV9App(
                                 onEditRecurringBill = { b -> editingBill = b; showBillEditorSheet = true },
                                 onOpenPasteStatement = { showPasteStatementSheet = true },
                                 onOpenIncomeSheet = { showIncomeSheet = true },
+                                onOpenIncomeLedger = { showIncomeLedgerSheet = true },
+                                onOpenSavingsGoals = { showSavingsGoalsSheet = true },
+                                onOpenMerchantRules = { showMerchantRulesSheet = true },
                                 onOpenRecurringCheckIn = { showRecurringCheckInSheet = true },
                                 autoPromptAllowed = !autoAskedRecurringThisSession,
                                 onMarkAutoPrompted = { autoAskedRecurringThisSession = true }
@@ -519,7 +525,8 @@ fun PriorityV9App(
                             if (res == SnackbarResult.ActionPerformed) actions.onRestoreLastDeletedExpense()
                         }
                     }
-                }
+                },
+                learnedMerchantCats = snap.learnedMerchantCats
             )
         }
         if (showTaskSheet) {
@@ -614,7 +621,10 @@ fun PriorityV9App(
                 onPickCustomTone = actions.onPickReminderTone,
                 onToggleQuietHigh = { buzz(); actions.onToggleQuietHighOverride(it) },
                 onOpenQuietHoursPicker = { showRemindersSheet = false; actions.onReminderSettingsDialog() },
-                onTestAlert = { buzz(); actions.onTestReminderAlert() }
+                onTestAlert = { buzz(); actions.onTestReminderAlert() },
+                billLeadDays = snap.billLeadDays,
+                onSetBillLeadDays = { buzz(); actions.onSetBillLeadDays(it) },
+                onExportIcsCalendar = { showRemindersSheet = false; actions.onExportIcsCalendar() }
             )
         }
         if (showIncomeSheet) {
@@ -673,6 +683,58 @@ fun PriorityV9App(
                     buzz()
                     actions.onDeleteRecurringBill(id)
                 }
+            )
+        }
+        if (showIncomeLedgerSheet) {
+            IncomeLedgerSheet(
+                monthKey = MoneyPlanner.currentMonthKey(),
+                entries = snap.incomeEntries,
+                fallbackFlatIncome = snap.monthlyIncome,
+                currencySymbol = appearance.safeCurrency,
+                onSaveEntry = { id, title, amt, src, dateIso, note ->
+                    buzz()
+                    actions.onSaveIncomeEntry(id, title, amt, src, dateIso, note)
+                },
+                onDeleteEntry = { id ->
+                    buzz()
+                    actions.onDeleteIncomeEntry(id)
+                },
+                onEditFlatIncome = { showIncomeSheet = true },
+                onDismiss = { showIncomeLedgerSheet = false }
+            )
+        }
+        if (showSavingsGoalsSheet) {
+            SavingsGoalsSheet(
+                goals = snap.savingsGoals,
+                currentMonthKey = MoneyPlanner.currentMonthKey(),
+                currencySymbol = appearance.safeCurrency,
+                onSaveGoal = { id, title, targetAmt, savedAmt, targetMonth ->
+                    buzz()
+                    actions.onSaveSavingsGoal(id, title, targetAmt, savedAmt, targetMonth)
+                },
+                onDeleteGoal = { id ->
+                    buzz()
+                    actions.onDeleteSavingsGoal(id)
+                },
+                onAddContribution = { id, amt ->
+                    buzz()
+                    actions.onAddGoalContribution(id, amt)
+                },
+                onDismiss = { showSavingsGoalsSheet = false }
+            )
+        }
+        if (showMerchantRulesSheet) {
+            MerchantRulesSheet(
+                rules = snap.learnedMerchantCats,
+                onSaveRule = { key, cat ->
+                    buzz()
+                    actions.onSaveMerchantRule(key, cat)
+                },
+                onDeleteRule = { key ->
+                    buzz()
+                    actions.onDeleteMerchantRule(key)
+                },
+                onDismiss = { showMerchantRulesSheet = false }
             )
         }
     }

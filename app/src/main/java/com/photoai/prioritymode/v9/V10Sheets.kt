@@ -70,9 +70,11 @@ fun ExpenseEditorSheet(
     currencySymbol: String,
     onDismiss: () -> Unit,
     onSave: (title: String, amount: Double, category: String, dateIso: String) -> Unit,
-    onDelete: (() -> Unit)?
+    onDelete: (() -> Unit)?,
+    learnedMerchantCats: Map<String, String> = emptyMap()
 ) {
     val c = LocalPmColors.current
+    var quickInput by remember { mutableStateOf("") }
     var title by remember { mutableStateOf(existing?.title.orEmpty()) }
     var amountStr by remember { mutableStateOf(existing?.amount?.let { if (it == it.toLong().toDouble()) it.toLong().toString() else it.toString() }.orEmpty()) }
     var category by remember { mutableStateOf(existing?.category ?: "Food") }
@@ -89,6 +91,34 @@ fun ExpenseEditorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(if (existing == null) "Log Expense" else "Edit Expense", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = c.text)
+            if (existing == null) {
+                val preview = remember(quickInput, learnedMerchantCats) {
+                    V14MoneyEngines.parseQuickExpense(quickInput, learnedMerchantCats, Store.today())
+                }
+                OutlinedTextField(
+                    value = quickInput,
+                    onValueChange = { raw ->
+                        quickInput = raw
+                        val parsed = V14MoneyEngines.parseQuickExpense(raw, learnedMerchantCats, Store.today())
+                        if (parsed.amount != null) {
+                            amountStr = if (parsed.amount == parsed.amount.toLong().toDouble()) parsed.amount.toLong().toString() else parsed.amount.toString()
+                        }
+                        if (parsed.title.isNotBlank() && parsed.recognized) {
+                            title = parsed.title
+                            category = parsed.category
+                            dateIso = parsed.dateIso
+                        }
+                    },
+                    label = { Text("Quick entry (e.g. 240 Swiggy lunch)") },
+                    supportingText = if (preview.recognized) {
+                        { Text("Parsed: $currencySymbol${preview.amount?.toInt()} · ${preview.title} · ${preview.category} · ${preview.dateIso}", fontSize = 11.sp, color = c.accent) }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent, unfocusedBorderColor = c.border, focusedTextColor = c.text, unfocusedTextColor = c.text)
+                )
+            }
             OutlinedTextField(
                 value = amountStr,
                 onValueChange = { amountStr = it },
