@@ -707,6 +707,9 @@ class MainActivity : AppCompatActivity() {
                 reminderToneTitle = Beep.toneTitle(this),
                 quietStartLabel = Store.fmt(Store.quietStart(this)),
                 quietEndLabel = Store.fmt(Store.quietEnd(this)),
+                recurringCheckInLastMonth = RecurringCheckInScheduler.lastCompletedMonth(this),
+                recurringCheckInSnoozeUntil = RecurringCheckInScheduler.snoozeUntil(this),
+                recurringCheckInNotifEnabled = RecurringCheckInScheduler.isNotifEnabled(this),
                 dataVersion = v9RefreshSeq
             )
         } catch (e: Exception) {
@@ -933,7 +936,17 @@ class MainActivity : AppCompatActivity() {
             MoneySupport.saveRows(this, rows)
             v9PendingPreview = null
             Toast.makeText(this, "Imported ${items.size} spends & updated local AI", Toast.LENGTH_LONG).show()
+            val updatedItems = currentExpenseItems()
+            val report = com.photoai.prioritymode.v9.LocalExpenseAI.analyze(updatedItems, MoneySupport.learnedCategories(this), MoneySupport.budgets(this))
+            val existingTitles = mutableSetOf<String>().apply {
+                val arr = MoneySupport.recurringBills(this@MainActivity)
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("title")?.let { add(it) }
+            }
+            val newDetected = com.photoai.prioritymode.v9.RecurringCheckInLogic.filterUntrackedDetected(report.recurringSpends, existingTitles)
             refreshV9Snapshot()
+            if (newDetected.isNotEmpty()) {
+                v9ShortcutActionState.value = "recurring_checkin"
+            }
         },
         onDismissStatementPreview = {
             v9PendingPreview = null
@@ -1082,6 +1095,49 @@ class MainActivity : AppCompatActivity() {
             Notifier.test(this)
             Toast.makeText(this, "Sent test reminder alert!", Toast.LENGTH_SHORT).show()
         },
+        onSaveRecurringBatch = { drafts ->
+            val arr = MoneySupport.recurringBills(this)
+            val baseId = System.currentTimeMillis()
+            drafts.forEachIndexed { idx, d ->
+                val id = baseId + idx
+                arr.put(
+                    org.json.JSONObject()
+                        .put("id", id)
+                        .put("title", d.title)
+                        .put("amount", d.amount)
+                        .put("category", d.category)
+                        .put("day", d.dayOfMonth.coerceIn(1, 28))
+                )
+                if (d.amount > 0.0) {
+                    MoneySupport.scheduleNextBillReminder(
+                        this, id,
+                        "${d.title} (${v9AppearanceState.value.safeCurrency}${d.amount.toInt()})",
+                        d.dayOfMonth.coerceIn(1, 28)
+                    )
+                }
+            }
+            MoneySupport.saveRecurringBills(this, arr)
+            RecurringCheckInScheduler.markCompletedThisMonth(this)
+            if (RecurringCheckInScheduler.isNotifEnabled(this)) {
+                RecurringCheckInScheduler.scheduleNextMonthly(this)
+            }
+            Toast.makeText(this, "Saved ${drafts.size} recurring EMI/bill(s) & reminders!", Toast.LENGTH_LONG).show()
+            refreshV9Snapshot()
+        },
+        onSnoozeRecurringCheckIn = {
+            RecurringCheckInScheduler.snoozeDays(this, 3)
+            Toast.makeText(this, "Expense AI will ask again in 3 days", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onSkipRecurringCheckInThisMonth = {
+            RecurringCheckInScheduler.markCompletedThisMonth(this)
+            Toast.makeText(this, "Skipped — AI will ask again next month", Toast.LENGTH_SHORT).show()
+            refreshV9Snapshot()
+        },
+        onToggleRecurringCheckInNotif = { enabled ->
+            RecurringCheckInScheduler.setNotifEnabled(this, enabled)
+            refreshV9Snapshot()
+        },
         onExportExpensesCsv = { exportExpensesCsv() },
         onExportTasksCsv = { exportTasksCsvShare() },
         onAddDate = { dateDialog() },
@@ -1203,6 +1259,7 @@ class MainActivity : AppCompatActivity() {
                     catch (e: Exception) { android.util.Log.e("PriorityMode", "Alarms failed", e) }
                 }
                 try { BedtimeService.start(applicationContext) } catch (e: Exception) { android.util.Log.e("PriorityMode", "Service failed", e) }
+                try { if (RecurringCheckInScheduler.isNotifEnabled(applicationContext)) RecurringCheckInScheduler.scheduleNextMonthly(applicationContext) } catch (_: Exception) {}
                 try { if (Store.bool(applicationContext, "floating", false) && Settings.canDrawOverlays(applicationContext)) FloatingService.start(applicationContext) }
                 catch (e: Exception) { android.util.Log.e("PriorityMode", "Floating failed", e) }
             }, "pm-cold-start").start()

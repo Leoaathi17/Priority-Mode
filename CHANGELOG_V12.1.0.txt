@@ -1,0 +1,42 @@
+Priority Mode V12.1.0 — Auto-Prompted Recurring EMIs & Bills Check-In
+=====================================================================
+
+Version: 12.1.0 (versionCode 1210)
+Package: com.photoai.prioritymode
+Target / Compile SDK: 36 (Min SDK 23)
+Release Date: 2026-12-29
+
+Highlights
+----------
+1. Proactive Expense AI Recurring Check-In (Automatic)
+   - Whenever you open Money (once per month, or immediately after importing a
+     PDF/Excel/CSV statement that reveals new untracked recurring items), the
+     Expense AI automatically opens the themed "Recurring EMIs & Bills" check-in.
+   - Section 1 (Auto-Detected): pre-checks untracked subscriptions, EMIs, and
+     fixed monthly bills spotted from your statements/ledger so you can confirm
+     them in 1 tap.
+   - Section 2 (Guided Checklist): walks through 14 common monthly Indian EMIs
+     & fixed expenses (Home Rent, Home Loan EMI, Car/Bike Loan EMI, Personal/Card
+     EMI, Broadband, Mobile Postpaid, Electricity, LPG Gas, OTT Subscriptions,
+     SIP/Mutual Fund, Insurance, School/Tuition Fees, Maid/Help, Gym/Fitness)
+     with editable amounts & due days (1-28), skipping anything already tracked.
+   - Section 3 (Custom Add): add any custom recurring EMI or expense inline.
+   - Saves all checked items directly into Recurring Bills and automatically
+     schedules their monthly reminder alarms.
+
+2. Automatic Monthly Popup Check-In Notification
+   - Dedicated high-importance notification on the 1st of every month at
+     10:00 AM ("Expense AI: Confirm your EMIs & bills") with "Review Now" and
+     "Ask in 3 Days" actions.
+   - Configurable toggle inside the check-in sheet ("Auto-ask every month").
+   - Rescheduled automatically on reboot/app update (BootReceiver).
+
+3. Quick Controls & Polish
+   - Prominent "AI Check-In · Add Monthly EMIs & Bills" / "Confirm N Detected
+     EMI/Bill(s)" action right on Money -> Overview.
+   - Supports "Ask in 3 Days" snooze and "Skip This Month".
+
+Verification
+------------
+- JVM unit & smoke tests: 26/26 passed (added smoke_v121_recurringCheckInLogic).
+- Zero SMS, Accessibility, DeviceAdmin, or storage permissions.

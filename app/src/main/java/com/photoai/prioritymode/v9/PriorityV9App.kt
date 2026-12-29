@@ -115,6 +115,8 @@ fun PriorityV9App(
     var showWaterSheet by remember { mutableStateOf(false) }
     var showRemindersSheet by remember { mutableStateOf(false) }
     var showIncomeSheet by remember { mutableStateOf(false) }
+    var showRecurringCheckInSheet by remember { mutableStateOf(false) }
+    var autoAskedRecurringThisSession by remember { mutableStateOf(false) }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -134,6 +136,9 @@ fun PriorityV9App(
             }
             "new_expense" -> {
                 editingExpense = null; showExpenseSheet = true; route = V9Route.MONEY; onClearShortcutAction()
+            }
+            "recurring_checkin" -> {
+                route = V9Route.MONEY; showRecurringCheckInSheet = true; autoAskedRecurringThisSession = true; onClearShortcutAction()
             }
             "focus" -> {
                 route = V9Route.FOCUS; onClearShortcutAction()
@@ -267,7 +272,10 @@ fun PriorityV9App(
                                 onOpenBudgets = { showBudgetsSheet = true },
                                 onOpenRecurring = { showBillsSheet = true },
                                 onOpenPasteStatement = { showPasteStatementSheet = true },
-                                onOpenIncomeSheet = { showIncomeSheet = true }
+                                onOpenIncomeSheet = { showIncomeSheet = true },
+                                onOpenRecurringCheckIn = { showRecurringCheckInSheet = true },
+                                autoPromptAllowed = !autoAskedRecurringThisSession,
+                                onMarkAutoPrompted = { autoAskedRecurringThisSession = true }
                             )
                             V9Route.FOCUS -> FocusScreen(snap, actions)
                             V9Route.MORE -> MoreScreen(
@@ -612,6 +620,40 @@ fun PriorityV9App(
                 currencySymbol = appearance.safeCurrency,
                 onDismiss = { showIncomeSheet = false },
                 onSave = { buzz(); actions.onSaveMonthlyIncome(it) }
+            )
+        }
+        if (showRecurringCheckInSheet) {
+            val detected = remember(snap.expenses, snap.learnedMerchantCats, snap.dataVersion) {
+                LocalExpenseAI.analyze(
+                    snap.expenses,
+                    snap.learnedMerchantCats,
+                    snap.categoryBudgets,
+                    appearance.safeCurrency,
+                    monthlyIncome = snap.monthlyIncome
+                ).recurringSpends
+            }
+            RecurringCheckInSheet(
+                detectedInsights = detected,
+                existingBills = snap.recurringBills,
+                currencySymbol = appearance.safeCurrency,
+                monthlyPopupEnabled = snap.recurringCheckInNotifEnabled,
+                onToggleMonthlyPopup = { buzz(); actions.onToggleRecurringCheckInNotif(it) },
+                onSaveSelected = { list ->
+                    buzz()
+                    actions.onSaveRecurringBatch(list)
+                    showRecurringCheckInSheet = false
+                },
+                onSnooze3Days = {
+                    buzz()
+                    actions.onSnoozeRecurringCheckIn()
+                    showRecurringCheckInSheet = false
+                },
+                onSkipThisMonth = {
+                    buzz()
+                    actions.onSkipRecurringCheckInThisMonth()
+                    showRecurringCheckInSheet = false
+                },
+                onDismiss = { showRecurringCheckInSheet = false }
             )
         }
     }

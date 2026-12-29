@@ -586,7 +586,44 @@ class PriorityModeSmokeTest {
         assertTrue(com.photoai.prioritymode.v9.LocalExpenseAI.answerQuestion("zero spend", report, "₹").contains("11"))
         assertTrue(com.photoai.prioritymode.v9.LocalExpenseAI.formatShareSummary(report, "₹").contains("Spend Health Score"))
     }
+
+    @Test
+    fun smoke_v121_recurringCheckInLogic() {
+        val existing = setOf("Home Rent", "Netflix India")
+        val detected = listOf(
+            com.photoai.prioritymode.v9.RecurringInsight(
+                "Netflix", "Bills", com.photoai.prioritymode.v9.RecurrenceKind.SUBSCRIPTION,
+                649.0, 649.0, 7788.0, 3, 15, "2027-01-15", true, "Monthly"
+            ),
+            com.photoai.prioritymode.v9.RecurringInsight(
+                "Airtel", "Bills", com.photoai.prioritymode.v9.RecurrenceKind.SUBSCRIPTION,
+                799.0, 799.0, 9588.0, 3, 5, "2027-01-05", true, "Monthly"
+            ),
+            com.photoai.prioritymode.v9.RecurringInsight(
+                "Swiggy", "Food", com.photoai.prioritymode.v9.RecurrenceKind.MICRO_LEAK,
+                280.0, 2800.0, 33600.0, 10, 1, "", true, "Frequent"
+            )
+        )
+        // Netflix already tracked, Swiggy is micro-leak (not fixed EMI/bill) -> only Airtel!
+        val untrackedDetected = com.photoai.prioritymode.v9.RecurringCheckInLogic.filterUntrackedDetected(detected, existing)
+        assertEquals(1, untrackedDetected.size)
+        assertEquals("Airtel", untrackedDetected.first().merchant)
+
+        val drafts = com.photoai.prioritymode.v9.RecurringCheckInLogic.buildInitialDrafts(detected, existing)
+        assertTrue(drafts.first().selected && drafts.first().title == "Airtel" && drafts.first().sourceLabel == "Detected")
+        assertFalse(drafts.any { it.title == "Home Rent" })
+        assertTrue(drafts.any { it.title == "Home Loan EMI" && !it.selected })
+
+        val now = 1_000_000L
+        assertTrue(com.photoai.prioritymode.v9.RecurringCheckInLogic.shouldAutoPrompt("", 0L, "2026-12", now, false))
+        assertFalse(com.photoai.prioritymode.v9.RecurringCheckInLogic.shouldAutoPrompt("2026-12", 0L, "2026-12", now, false))
+        // New detected recurring item re-prompts even inside same month if not snoozed!
+        assertTrue(com.photoai.prioritymode.v9.RecurringCheckInLogic.shouldAutoPrompt("2026-12", 0L, "2026-12", now, true))
+        // Snooze suppresses auto-prompt until expiry
+        assertFalse(com.photoai.prioritymode.v9.RecurringCheckInLogic.shouldAutoPrompt("", now + 5000L, "2026-12", now, true))
+    }
 }
+
 
 
 

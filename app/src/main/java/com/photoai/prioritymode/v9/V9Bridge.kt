@@ -86,6 +86,9 @@ data class V9Snapshot(
     val reminderToneTitle: String = "System Default",
     val quietStartLabel: String = "10:00 PM",
     val quietEndLabel: String = "7:00 AM",
+    val recurringCheckInLastMonth: String = "",
+    val recurringCheckInSnoozeUntil: Long = 0L,
+    val recurringCheckInNotifEnabled: Boolean = true,
     val dataVersion: Int = 0
 )
 
@@ -159,6 +162,10 @@ data class V9Actions(
     val onPickReminderTone: () -> Unit,
     val onToggleQuietHighOverride: (Boolean) -> Unit,
     val onTestReminderAlert: () -> Unit,
+    val onSaveRecurringBatch: (List<PendingRecurringDraft>) -> Unit,
+    val onSnoozeRecurringCheckIn: () -> Unit,
+    val onSkipRecurringCheckInThisMonth: () -> Unit,
+    val onToggleRecurringCheckInNotif: (Boolean) -> Unit,
     val onExportExpensesCsv: () -> Unit,
     val onExportTasksCsv: () -> Unit,
     val onAddDate: () -> Unit,

@@ -139,6 +139,7 @@ class BootReceiver : BroadcastReceiver() {
             .forEach { Store.addMissed(c, it.id) }
         Scheduler.rescheduleAll(c)
         try { if (WaterReminder.state(c).enabled) WaterReminder.scheduleNext(c) } catch (_: Exception) {}
+        try { if (RecurringCheckInScheduler.isNotifEnabled(c)) RecurringCheckInScheduler.scheduleNextMonthly(c) } catch (_: Exception) {}
         // Restore locally scheduled expense/payment reminders after reboot or app update.
         try {
             val rows = org.json.JSONArray(c.getSharedPreferences("pm_expenses", Context.MODE_PRIVATE).getString("entries", "[]") ?: "[]")

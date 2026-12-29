@@ -75,7 +75,10 @@ fun MoneyTabScreen(
     onOpenBudgets: () -> Unit,
     onOpenRecurring: () -> Unit,
     onOpenPasteStatement: () -> Unit,
-    onOpenIncomeSheet: () -> Unit
+    onOpenIncomeSheet: () -> Unit,
+    onOpenRecurringCheckIn: () -> Unit,
+    autoPromptAllowed: Boolean,
+    onMarkAutoPrompted: () -> Unit
 ) {
     val c = LocalPmColors.current
     val cfg = LocalAppearance.current
@@ -103,6 +106,28 @@ fun MoneyTabScreen(
 
     val trackedBillKeys = remember(snap.recurringBills) {
         snap.recurringBills.map { LocalExpenseAI.normalizeMerchant(it.title).lowercase(Locale.US) }.toSet()
+    }
+    val existingBillTitles = remember(snap.recurringBills) {
+        snap.recurringBills.map { it.title }.toSet()
+    }
+    val untrackedDetectedCount = remember(aiReport.recurringSpends, existingBillTitles) {
+        RecurringCheckInLogic.filterUntrackedDetected(aiReport.recurringSpends, existingBillTitles).size
+    }
+
+    androidx.compose.runtime.LaunchedEffect(autoPromptAllowed, untrackedDetectedCount, snap.recurringCheckInLastMonth, snap.recurringCheckInSnoozeUntil) {
+        if (!autoPromptAllowed) return@LaunchedEffect
+        val curMonth = java.text.SimpleDateFormat("yyyy-MM", Locale.US).format(java.util.Date())
+        val shouldAsk = RecurringCheckInLogic.shouldAutoPrompt(
+            lastCompletedMonth = snap.recurringCheckInLastMonth,
+            snoozeUntilMillis = snap.recurringCheckInSnoozeUntil,
+            currentMonth = curMonth,
+            nowMillis = System.currentTimeMillis(),
+            hasUntrackedDetected = untrackedDetectedCount > 0
+        )
+        if (shouldAsk) {
+            onMarkAutoPrompted()
+            onOpenRecurringCheckIn()
+        }
     }
 
     LazyColumn(
@@ -322,6 +347,25 @@ fun MoneyTabScreen(
                                     Spacer(Modifier.width(3.dp))
                                     Text("Upload", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = c.onAccent)
                                 }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                color = c.surfaceSoft,
+                                border = BorderStroke(1.dp, if (untrackedDetectedCount > 0) c.accent.copy(alpha = 0.55f) else c.border),
+                                onClick = onOpenRecurringCheckIn
+                            ) {
+                                Text(
+                                    if (untrackedDetectedCount > 0) "Confirm $untrackedDetectedCount Detected EMI/Bill(s) ›"
+                                    else "AI Check-In · Add Monthly EMIs & Bills ›",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (untrackedDetectedCount > 0) c.accent else c.text,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
                             }
                         }
                     }
