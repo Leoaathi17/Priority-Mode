@@ -400,5 +400,132 @@ class PriorityModeSmokeTest {
         assertTrue(badge.isHoliday)
         assertFalse(badge.isApiHoliday)
     }
+
+    @Test
+    fun smoke_v11_gpayAndCredStatementParsing() {
+        val gpayPdfText = """
+            Google Pay Transaction Statement
+            29 Dec, 2026
+            Paid to Swiggy
+            UPI Transaction ID: 436412345678
+            ₹420.00
+            28 Dec, 2026
+            Received from Rahul Kumar
+            UPI Transaction ID: 436412345699
+            ₹1,500.00
+            25 Dec, 2026
+            Paid to Netflix India
+            UPI Transaction ID: 436412345700
+            ₹649.00
+        """.trimIndent()
+        val existing = listOf(com.photoai.prioritymode.v9.ExpenseItem(0, "Netflix", "Bills", 649.0, "2026-12-25"))
+        val fps = com.photoai.prioritymode.v9.StatementParser.buildExistingFingerprints(existing)
+        val gpayRes = com.photoai.prioritymode.v9.StatementParser.parseStatementText(gpayPdfText, "gpay_dec.pdf", emptyMap(), fps)
+        assertEquals(com.photoai.prioritymode.v9.StatementSource.GPAY, gpayRes.source)
+        assertEquals(1, gpayRes.excludedCreditsCount)
+        assertEquals(1, gpayRes.duplicateCount)
+        assertEquals(1, gpayRes.importableCount)
+        val swiggy = gpayRes.transactions.first { it.merchant == "Swiggy" }
+        assertEquals("Food", swiggy.category)
+        assertEquals(420.0, swiggy.amount, 0.01)
+
+        val credText = """
+            CRED Statement Summary
+            15/12/2026  UPI-ZOMATO-99881@okaxis  ₹580.00
+            20/12/2026  BILL PAYMENT RECEIVED  ₹12,000.00 CR
+            22/12/2026  HPCL FUEL STATION CHENNAI  ₹2,100.00
+        """.trimIndent()
+        val credRes = com.photoai.prioritymode.v9.StatementParser.parseStatementText(credText, "cred_dec.pdf")
+        assertEquals(com.photoai.prioritymode.v9.StatementSource.CRED, credRes.source)
+        assertEquals(1, credRes.excludedCreditsCount)
+        assertEquals(2, credRes.importableCount)
+        assertTrue(credRes.transactions.any { it.merchant == "Zomato" && it.category == "Food" })
+        assertTrue(credRes.transactions.any { it.merchant == "HPCL Fuel" && it.category == "Fuel" })
+    }
+
+    @Test
+    fun smoke_v11_csvAndXlsxParsing() {
+        val csv = """
+            Date,Narration,Debit,Credit
+            2026-12-01,"Swiggy, Bangalore",350.00,
+            2026-12-05,"Cashback Refund",,100.00
+            2026-12-10,"Airtel Broadband",799.00,
+        """.trimIndent()
+        val csvRes = com.photoai.prioritymode.v9.StatementParser.parseCsvText(csv, "bank.csv")
+        assertEquals(2, csvRes.importableCount)
+        assertEquals(1, csvRes.excludedCreditsCount)
+        assertEquals(1149.0, csvRes.importableTotal, 0.01)
+        assertTrue(csvRes.transactions.any { it.merchant == "Airtel" && it.category == "Bills" })
+
+        // Build minimal real .xlsx ZIP in memory with sharedStrings + Excel serial date (46020 -> 2025-12-29)
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { z ->
+            z.putNextEntry(java.util.zip.ZipEntry("xl/sharedStrings.xml"))
+            z.write("""<sst><si><t>Date</t></si><si><t>Merchant</t></si><si><t>Amount</t></si><si><t>Uber India</t></si></sst>""".toByteArray())
+            z.closeEntry()
+            z.putNextEntry(java.util.zip.ZipEntry("xl/worksheets/sheet1.xml"))
+            z.write(
+                """
+                <worksheet><sheetData>
+                  <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row>
+                  <row r="2"><c r="A2"><v>46020</v></c><c r="B2" t="s"><v>3</v></c><c r="C2"><v>285.5</v></c></row>
+                </sheetData></worksheet>
+                """.trimIndent().toByteArray()
+            )
+            z.closeEntry()
+        }
+        val xlsxRes = com.photoai.prioritymode.v9.StatementParser.parseXlsxStream(
+            java.io.ByteArrayInputStream(baos.toByteArray()),
+            "spends.xlsx"
+        )
+        assertEquals(1, xlsxRes.importableCount)
+        val row = xlsxRes.transactions.first()
+        assertEquals("Uber", row.merchant)
+        assertEquals("Travel", row.category)
+        assertEquals("2025-12-29", row.dateIso)
+        assertEquals(285.5, row.amount, 0.01)
+    }
+
+    @Test
+    fun smoke_v11_localExpenseAiAndQa() {
+        val items = mutableListOf<com.photoai.prioritymode.v9.ExpenseItem>()
+        var idx = 0
+        // 3 months of Netflix subscription
+        listOf("2026-10-15", "2026-11-15", "2026-12-15").forEach { d ->
+            items.add(com.photoai.prioritymode.v9.ExpenseItem(idx++, "Netflix India", "Bills", 649.0, d))
+        }
+        // 3 months of House Rent
+        listOf("2026-10-05", "2026-11-05", "2026-12-05").forEach { d ->
+            items.add(com.photoai.prioritymode.v9.ExpenseItem(idx++, "House Rent", "Rent", 18000.0, d))
+        }
+        // Frequent small Swiggy micro-leaks in Dec (10 orders)
+        (1..10).forEach { day ->
+            items.add(
+                com.photoai.prioritymode.v9.ExpenseItem(
+                    idx++, "Swiggy", "Food", 280.0,
+                    String.format(java.util.Locale.US, "2026-12-%02d", day)
+                )
+            )
+        }
+        // Prior month small Food baseline so Dec shows a spike
+        items.add(com.photoai.prioritymode.v9.ExpenseItem(idx++, "Swiggy", "Food", 500.0, "2026-11-10"))
+
+        val report = com.photoai.prioritymode.v9.LocalExpenseAI.analyze(items, emptyMap(), emptyMap(), "₹")
+        assertEquals(3, report.monthsCovered)
+        assertTrue(report.recurringSpends.any { it.merchant == "Netflix" && it.kind == com.photoai.prioritymode.v9.RecurrenceKind.SUBSCRIPTION })
+        assertTrue(report.recurringSpends.any { it.merchant == "House Rent" && it.kind == com.photoai.prioritymode.v9.RecurrenceKind.MONTHLY_FIXED })
+        assertTrue(report.recurringSpends.any { it.merchant == "Swiggy" && it.kind == com.photoai.prioritymode.v9.RecurrenceKind.MICRO_LEAK })
+        assertTrue(report.potentialMonthlySaving > 0.0)
+        assertTrue(report.controlTips.isNotEmpty())
+        assertTrue(report.recommendedTotalBudget > 0.0)
+
+        val saveAns = com.photoai.prioritymode.v9.LocalExpenseAI.answerQuestion("How to save 2000?", report, "₹")
+        assertTrue(saveAns.contains("Food"))
+        val subAns = com.photoai.prioritymode.v9.LocalExpenseAI.answerQuestion("Show subscriptions", report, "₹")
+        assertTrue(subAns.contains("Netflix"))
+        val merAns = com.photoai.prioritymode.v9.LocalExpenseAI.answerQuestion("Swiggy", report, "₹")
+        assertTrue(merAns.contains("Swiggy"))
+    }
 }
+
 

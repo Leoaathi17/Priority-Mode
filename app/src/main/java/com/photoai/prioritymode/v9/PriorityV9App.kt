@@ -111,6 +111,7 @@ fun PriorityV9App(
     var showDrawerPicker by remember { mutableStateOf(false) }
     var showDockPicker by remember { mutableStateOf(false) }
     var showInsightsSheet by remember { mutableStateOf(false) }
+    var showPasteStatementSheet by remember { mutableStateOf(false) }
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -260,7 +261,8 @@ fun PriorityV9App(
                                 onAddExpense = { editingExpense = null; showExpenseSheet = true },
                                 onEditExpense = { item -> editingExpense = item; showExpenseSheet = true },
                                 onOpenBudgets = { showBudgetsSheet = true },
-                                onOpenRecurring = { showBillsSheet = true }
+                                onOpenRecurring = { showBillsSheet = true },
+                                onOpenPasteStatement = { showPasteStatementSheet = true }
                             )
                             V9Route.FOCUS -> FocusScreen(snap, actions)
                             V9Route.MORE -> MoreScreen(
@@ -537,6 +539,34 @@ fun PriorityV9App(
         }
         if (showInsightsSheet) {
             InsightsAssistantSheet(snap, actions) { showInsightsSheet = false }
+        }
+        snap.pendingStatementPreview?.let { preview ->
+            StatementImportPreviewSheet(
+                result = preview,
+                currencySymbol = appearance.safeCurrency,
+                onDismiss = actions.onDismissStatementPreview,
+                onCommit = { items ->
+                    buzz()
+                    actions.onCommitStatementImport(items)
+                }
+            )
+        }
+        snap.pendingPdfPasswordName?.let { pdfName ->
+            PdfPasswordSheet(
+                fileName = pdfName,
+                wrongPassword = snap.pendingPdfWrongPassword,
+                onDismiss = actions.onDismissStatementPassword,
+                onSubmit = actions.onSubmitStatementPassword
+            )
+        }
+        if (showPasteStatementSheet) {
+            PasteStatementSheet(
+                onDismiss = { showPasteStatementSheet = false },
+                onAnalyze = { raw ->
+                    showPasteStatementSheet = false
+                    actions.onParsePastedStatement(raw)
+                }
+            )
         }
     }
 }

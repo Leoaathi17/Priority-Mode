@@ -1058,7 +1058,7 @@ fun SettingsScreen(
             }
         }
         item {
-            Text("Priority Mode V10.1.0 · Privacy-first · Zero SMS or Accessibility access", fontSize = 11.sp, color = c.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            Text("Priority Mode V11.0.0 · Privacy-first · Zero SMS or Accessibility access", fontSize = 11.sp, color = c.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         }
     }
 }

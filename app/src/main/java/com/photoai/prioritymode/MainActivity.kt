@@ -290,6 +290,108 @@ class MainActivity : AppCompatActivity() {
     private var v9CalendarLoadedPlace = ""
     private var v9CalendarLoading = false
     private var v9CalendarOfflineNotice = false
+    private var v9StatementBusy = false
+    private var v9StatementError: String? = null
+    private var v9PendingPreview: com.photoai.prioritymode.v9.StatementParseResult? = null
+    private var v9PendingPdfUri: android.net.Uri? = null
+    private var v9PendingPdfName: String? = null
+    private var v9PendingPdfWrongPw = false
+
+    private val statementPickerLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) processStatementUri(uri, null)
+    }
+
+    private fun currentExpenseItems(): List<ExpenseItem> {
+        val rows = expenseRows()
+        val list = mutableListOf<ExpenseItem>()
+        for (i in 0 until rows.length()) {
+            val o = rows.optJSONObject(i) ?: continue
+            list.add(
+                ExpenseItem(
+                    index = i,
+                    title = o.optString("title", "Expense"),
+                    category = o.optString("category", "Other"),
+                    amount = o.optDouble("amount", 0.0),
+                    date = o.optString("date", Store.today())
+                )
+            )
+        }
+        return list
+    }
+
+    private fun processStatementUri(uri: android.net.Uri, password: String?) {
+        v9StatementBusy = true
+        v9StatementError = null
+        v9PendingPdfWrongPw = false
+        refreshV9Snapshot()
+        val learned = MoneySupport.learnedCategories(this)
+        val existingFps = com.photoai.prioritymode.v9.StatementParser.buildExistingFingerprints(currentExpenseItems())
+        Thread({
+            val outcome = com.photoai.prioritymode.v9.StatementReaderAndroid.readAndParse(
+                context = applicationContext,
+                uri = uri,
+                password = password,
+                learnedCategories = learned,
+                existingFingerprints = existingFps
+            )
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                v9StatementBusy = false
+                when (outcome) {
+                    is com.photoai.prioritymode.v9.StatementReadOutcome.Ready -> {
+                        v9PendingPdfUri = null
+                        v9PendingPdfName = null
+                        v9PendingPdfWrongPw = false
+                        v9PendingPreview = outcome.result
+                    }
+                    is com.photoai.prioritymode.v9.StatementReadOutcome.PasswordRequired -> {
+                        v9PendingPdfUri = outcome.uri
+                        v9PendingPdfName = outcome.fileName
+                        v9PendingPdfWrongPw = outcome.wrongPassword
+                    }
+                    is com.photoai.prioritymode.v9.StatementReadOutcome.Failed -> {
+                        v9PendingPdfUri = null
+                        v9PendingPdfName = null
+                        v9PendingPdfWrongPw = false
+                        v9StatementError = outcome.message
+                    }
+                }
+                refreshV9Snapshot()
+            }
+        }, "pm-statement-ai").start()
+    }
+
+    private fun processPastedStatement(raw: String) {
+        v9StatementBusy = true
+        v9StatementError = null
+        refreshV9Snapshot()
+        val learned = MoneySupport.learnedCategories(this)
+        val existingFps = com.photoai.prioritymode.v9.StatementParser.buildExistingFingerprints(currentExpenseItems())
+        Thread({
+            val parsed = try {
+                val first = raw.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+                if (first.count { it == ',' } >= 2 || first.count { it == '\t' } >= 2) {
+                    com.photoai.prioritymode.v9.StatementParser.parseCsvText(raw, "pasted.csv", learned, existingFps)
+                } else {
+                    com.photoai.prioritymode.v9.StatementParser.parseStatementText(raw, "pasted.txt", learned, existingFps)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                v9StatementBusy = false
+                if (parsed == null) {
+                    v9StatementError = "Could not parse the pasted text."
+                } else {
+                    v9PendingPreview = parsed
+                }
+                refreshV9Snapshot()
+            }
+        }, "pm-statement-paste").start()
+    }
 
     private fun calendarPlace(): String =
         calendarPrefs.getString("place", "Cuddalore, Tamil Nadu")?.trim().orEmpty().ifBlank { "Cuddalore, Tamil Nadu" }
@@ -549,6 +651,12 @@ class MainActivity : AppCompatActivity() {
                 calendarBadges = v9CalendarBadgesMap.toMap(),
                 calendarLoading = v9CalendarLoading,
                 calendarOfflineNotice = v9CalendarOfflineNotice,
+                learnedMerchantCats = MoneySupport.learnedCategories(this),
+                statementBusy = v9StatementBusy,
+                statementError = v9StatementError,
+                pendingStatementPreview = v9PendingPreview,
+                pendingPdfPasswordName = v9PendingPdfName,
+                pendingPdfWrongPassword = v9PendingPdfWrongPw,
                 dataVersion = v9RefreshSeq
             )
         } catch (e: Exception) {
@@ -731,6 +839,68 @@ class MainActivity : AppCompatActivity() {
         },
         onExpenseReminders = { showExpenseReminders() },
         onImportExpenseShare = { showShareImportHelp() },
+        onPickStatementFile = {
+            try {
+                statementPickerLauncher.launch(
+                    arrayOf(
+                        "application/pdf",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "text/csv",
+                        "text/comma-separated-values",
+                        "text/tab-separated-values",
+                        "text/plain",
+                        "*/*"
+                    )
+                )
+            } catch (_: Exception) {
+                Toast.makeText(this, "Could not open file picker.", Toast.LENGTH_SHORT).show()
+            }
+        },
+        onSubmitStatementPassword = { pw ->
+            val uri = v9PendingPdfUri
+            if (uri != null) processStatementUri(uri, pw)
+        },
+        onDismissStatementPassword = {
+            v9PendingPdfUri = null
+            v9PendingPdfName = null
+            v9PendingPdfWrongPw = false
+            refreshV9Snapshot()
+        },
+        onParsePastedStatement = { raw -> processPastedStatement(raw) },
+        onCommitStatementImport = { items ->
+            val rows = MoneySupport.rows(this)
+            items.forEach { tx ->
+                rows.put(
+                    org.json.JSONObject()
+                        .put("title", tx.merchant)
+                        .put("amount", tx.amount)
+                        .put("category", tx.category)
+                        .put("date", tx.dateIso)
+                        .put("source", tx.source.name.lowercase(Locale.US))
+                )
+                MoneySupport.learnCategory(this, tx.merchant, tx.category)
+            }
+            MoneySupport.saveRows(this, rows)
+            v9PendingPreview = null
+            Toast.makeText(this, "Imported ${items.size} spends & updated local AI", Toast.LENGTH_LONG).show()
+            refreshV9Snapshot()
+        },
+        onDismissStatementPreview = {
+            v9PendingPreview = null
+            refreshV9Snapshot()
+        },
+        onClearStatementError = {
+            v9StatementError = null
+            refreshV9Snapshot()
+        },
+        onApplyAiBudgets = { totalLimit, categoryLimits ->
+            val map = MoneySupport.budgets(this)
+            if (totalLimit > 0.0) map["MONTHLY_TOTAL"] = totalLimit
+            categoryLimits.forEach { (k, v) -> if (v > 0.0) map[k] = v }
+            MoneySupport.saveBudgets(this, map)
+            Toast.makeText(this, "Applied AI budget caps (${categoryLimits.size} categories)", Toast.LENGTH_LONG).show()
+            refreshV9Snapshot()
+        },
         onExportExpensesCsv = { exportExpensesCsv() },
         onExportTasksCsv = { exportTasksCsvShare() },
         onAddDate = { dateDialog() },

@@ -1,0 +1,72 @@
+Priority Mode V11.0.0 — Localized On-Device Expense AI (PDF / Excel / CSV)
+===========================================================================
+
+Version: 11.0.0 (versionCode 1100)
+Package: com.photoai.prioritymode
+Target / Compile SDK: 36 (Min SDK 23)
+Release Date: 2026-12-29
+
+Highlights
+----------
+1. Upload PDF, Excel (.xlsx), CSV, TSV or Paste Statement Text
+   - Uses Android's Storage Access Framework (OpenDocument) — zero storage
+     permissions required.
+   - Native on-device PDF extraction powered by PDFBox-Android (supports both
+     standard and password-protected bank/CRED statements; passwords are never
+     stored on disk).
+   - Lightweight pure-Kotlin Excel (.xlsx) reader (ZipInputStream + XML, handles
+     sharedStrings, inline strings, and Excel serial dates).
+   - Quote-aware RFC-4180 CSV/TSV parser + free-text fallback for copied rows.
+   - Auto-detects Google Pay, CRED, PhonePe/Paytm, and bank/card statements.
+   - Excludes credits, refunds, cashbacks, and CRED card bill repayments to avoid
+     double-counting.
+   - Deterministic duplicate fingerprinting skips already-imported transactions.
+
+2. 100% Localized On-Device Expense AI Engine (LocalExpenseAI)
+   - Runs completely offline on your phone — zero cloud APIs, zero data leaves
+     your device.
+   - Normalizes messy UPI / card / bank merchant narrations (Swiggy, Zomato,
+     Zepto, Blinkit, Amazon, Flipkart, Uber, Ola, Airtel, Jio, HPCL/BPCL/IOCL,
+     Netflix, Spotify, Apollo, etc.) into clean brand names.
+   - Auto-categorizes into Priority Mode's 10 categories and learns from every
+     manual correction via MoneySupport.learnedCategories().
+   - Monthly Spend Analysis: multi-month breakdown, MoM % trends, avg daily &
+     avg ticket spend, peak spending day-of-week, and weekend vs weekday ratio.
+   - Needs vs Wants (50/30/20 style) split and Spend Health Score (0-100).
+
+3. Recurring Spends, Subscriptions & Micro-Leaks Detection
+   - Detects Monthly Fixed bills, Subscriptions (OTT, telecom, broadband, SaaS),
+     Weekly Habits, and high-frequency Micro-Leaks (small repeated orders).
+   - Shows monthly equivalent, annualized cost (x12), and confidence/frequency.
+   - 1-tap "Track Bill" saves detected fixed bills or subscriptions directly
+     into Priority Mode Recurring Bills with reminders.
+
+4. Actionable "How to Control" Coach, Suggested Budgets & Offline Q&A
+   - Rupee-quantified coaching cards covering category spikes (+20% MoM),
+     micro-leak cutters, subscription audits, weekend overspending, Wants vs
+     Needs imbalance, outlier big-ticket items, and budget overruns.
+   - AI Suggested Budgets with 1-tap "Apply All" straight into monthly and
+     per-category budget caps.
+   - Offline "Ask Your Spending AI" Q&A box + quick prompt chips ("How to save?",
+     "Subscriptions", "Compare months", "Top merchants", "Suggest budget",
+     "Weekend spend", "Biggest spends", or any category/merchant name).
+
+5. Money Tab Upgrade (Overview | AI Coach | Ledger)
+   - Prominent "Analyze CRED / GPay Statements" upload card right on Overview.
+   - Review & Edit Import Preview Sheet with checkboxes, duplicate/credit badges,
+     and tap-to-recategorize pills that train your local AI memory.
+   - Clickable "Manage ›" link on Recurring Bills & 200-row searchable Ledger.
+
+Privacy & Compatibility
+-----------------------
+- Zero SMS, Accessibility, DeviceAdmin, or storage permissions.
+- android:allowBackup="false" preserved.
+- 100% compatible with existing V1-V10 SharedPreferences stores and encrypted
+  backups (learned merchant categories live inside pm_expenses).
+
+Verification
+------------
+- JVM unit & smoke tests: 23/23 passed (including GPay/CRED PDF text, CSV,
+  in-memory .xlsx ZIP with serial date, deduplication, recurring/micro-leak
+  detection, coaching tips, budgets, and offline AI Q&A).
+- R8/ProGuard keep rules added for pdfbox-android.

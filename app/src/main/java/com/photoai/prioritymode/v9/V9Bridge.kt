@@ -72,6 +72,12 @@ data class V9Snapshot(
     val calendarBadges: Map<String, CalendarDayBadge> = emptyMap(),
     val calendarLoading: Boolean = false,
     val calendarOfflineNotice: Boolean = false,
+    val learnedMerchantCats: Map<String, String> = emptyMap(),
+    val statementBusy: Boolean = false,
+    val statementError: String? = null,
+    val pendingStatementPreview: StatementParseResult? = null,
+    val pendingPdfPasswordName: String? = null,
+    val pendingPdfWrongPassword: Boolean = false,
     val dataVersion: Int = 0
 )
 
@@ -121,6 +127,14 @@ data class V9Actions(
     val onMarkBillPaid: (RecurringBillItem) -> Unit,
     val onExpenseReminders: () -> Unit,
     val onImportExpenseShare: () -> Unit,
+    val onPickStatementFile: () -> Unit,
+    val onSubmitStatementPassword: (String) -> Unit,
+    val onDismissStatementPassword: () -> Unit,
+    val onParsePastedStatement: (String) -> Unit,
+    val onCommitStatementImport: (List<ParsedTransaction>) -> Unit,
+    val onDismissStatementPreview: () -> Unit,
+    val onClearStatementError: () -> Unit,
+    val onApplyAiBudgets: (totalLimit: Double, categoryLimits: Map<String, Double>) -> Unit,
     val onExportExpensesCsv: () -> Unit,
     val onExportTasksCsv: () -> Unit,
     val onAddDate: () -> Unit,
